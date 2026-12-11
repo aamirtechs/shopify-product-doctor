@@ -1,0 +1,1524 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shopify Product Doctor - AamirTechs</title>
+<style>
+:root{--navy:#0b1f3a;--gold:#d4a72c;--bg:#f6f8fb;--ink:#1c2733;--muted:#5b6b7c;--line:#d9e1ea}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--navy);color:#fff;padding:28px 20px;border-bottom:4px solid var(--gold)}
+header .wrap{max-width:880px;margin:0 auto}
+header h1{margin:0 0 6px;font-size:1.6rem}
+header p{margin:0;color:#c8d4e4}
+main{max-width:880px;margin:24px auto;padding:0 20px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:20px;box-shadow:0 1px 3px rgba(11,31,58,.08)}
+label{display:block;font-weight:600;margin:14px 0 6px}
+.card>label:first-child{margin-top:0}
+textarea{width:100%;min-height:180px;padding:10px;border:1px solid var(--line);border-radius:8px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.85rem}
+input[type=text],input[type=number],select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-size:.95rem;width:100%}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:4px}
+.grid label{margin:0 0 6px}
+.checks{display:flex;flex-wrap:wrap;gap:16px;margin-top:10px}
+.checks label{margin:0;font-weight:400}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+button{background:var(--navy);color:#fff;border:0;border-radius:8px;padding:10px 18px;font-size:.95rem;cursor:pointer}
+button.alt{background:#fff;color:var(--navy);border:1px solid var(--navy)}
+button.gold{background:var(--gold);color:#0b1f3a;font-weight:600}
+pre{background:#0b1f3a;color:#eef3f9;border-radius:8px;padding:16px;overflow-x:auto;white-space:pre-wrap;word-break:break-word;min-height:60px;font-size:.85rem}
+footer{max-width:880px;margin:0 auto 32px;padding:0 20px;color:var(--muted);font-size:.9rem}
+footer a{color:var(--navy)}
+.hint{color:var(--muted);font-size:.85rem;margin-top:6px;font-weight:400}
+</style>
+</head>
+<body>
+<header><div class="wrap"><h1>Shopify Product Doctor</h1><p>Audit a Shopify product CSV export (current or legacy headers) offline, before import, and catch the rows Shopify skips and the mistakes it accepts silently.</p></div></header>
+<main><div class="card">
+<label for="file">Input CSV file</label>
+<input type="file" id="file" accept=".csv,text/csv">
+<label for="input">Or paste the Shopify product CSV</label>
+<textarea id="input" spellcheck="false" placeholder="Paste a Shopify product CSV here, or load the sample."></textarea>
+<label>Options</label>
+<div class="grid">
+<div><label for="opt-format">Output <span class="hint">(--format)</span></label><select id="opt-format"><option value="text">Text</option><option value="json">JSON</option><option value="csv">CSV</option></select></div>
+<div><label for="opt-max">Max examples <span class="hint">(--max-examples)</span></label><input type="number" id="opt-max" step="1" value="3"></div>
+</div>
+<div class="checks">
+<label><input type="checkbox" id="opt-active"> Active only</label>
+<label><input type="checkbox" id="opt-verbose"> Verbose</label>
+</div>
+<div class="row"><button class="gold" id="run" type="button">Run check</button><button class="alt" id="sample" type="button">Load sample</button><button class="alt" id="download" type="button">Download report</button></div>
+<label for="out">Report</label>
+<pre id="out">Your report will appear here.</pre>
+</div></main>
+<footer>
+<p>Built by AamirTechs. <a href="https://aamirtechs.github.io/">All tools</a> | <a href="https://github.com/aamirtechs/shopify-product-doctor">Source</a></p>
+<p>Privacy: this tool runs 100% in your browser, nothing is uploaded.</p>
+</footer>
+<script id="core">
+// Pure logic port of shopify_product_doctor.py. No DOM access in this block.
+var PY_WS_CLASS = "\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+var PY_STRIP_RE = new RegExp("^[" + PY_WS_CLASS + "]+|[" + PY_WS_CLASS + "]+$", "g");
+var PY_SPACE_RE = new RegExp("[" + PY_WS_CLASS + "]");
+function pyStrip(s) { return String(s).replace(PY_STRIP_RE, ""); }
+function cpLen(s) { return Array.from(String(s)).length; }
+function padRightCp(s, w) { s = String(s); var n = cpLen(s); while (n < w) { s += " "; n++; } return s; }
+function padLeftCp(s, w) { s = String(s); var n = cpLen(s); while (n < w) { s = " " + s; n++; } return s; }
+function cmpPyStr(a, b) {
+  var aa = Array.from(String(a)), bb = Array.from(String(b));
+  var n = Math.min(aa.length, bb.length);
+  for (var i = 0; i < n; i++) {
+    var ca = aa[i].codePointAt(0), cb = bb[i].codePointAt(0);
+    if (ca !== cb) return ca < cb ? -1 : 1;
+  }
+  return aa.length === bb.length ? 0 : (aa.length < bb.length ? -1 : 1);
+}
+var NON_PRINTABLE_RE = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Zl}\p{Zp}\p{Zs}]/u;
+function hexPad(cp, w) { var h = cp.toString(16); while (h.length < w) h = "0" + h; return h; }
+function pyRepr(s) {
+  s = String(s);
+  var quote = "'";
+  if (s.indexOf("'") >= 0 && s.indexOf('"') < 0) quote = '"';
+  var out = quote;
+  for (const ch of s) {
+    var cp = ch.codePointAt(0);
+    if (ch === quote || ch === "\\") out += "\\" + ch;
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (cp === 0x20 || !NON_PRINTABLE_RE.test(ch)) out += ch;
+    else if (cp < 0x100) out += "\\x" + hexPad(cp, 2);
+    else if (cp < 0x10000) out += "\\u" + hexPad(cp, 4);
+    else out += "\\U" + hexPad(cp, 8);
+  }
+  return out + quote;
+}
+// CSV parsing with CPython csv module semantics for a given delimiter.
+function parseCsvRows(text, delim) {
+  var rows = [], row = [], field = "";
+  var state = 0, skipLF = false, touched = false;
+  function endField() { row.push(field); field = ""; }
+  function endRow() {
+    if (!touched && row.length === 0 && field === "") rows.push([]);
+    else { endField(); rows.push(row); }
+    row = []; touched = false;
+  }
+  for (var i = 0; i < text.length; i++) {
+    var ch = text[i];
+    if (skipLF) { skipLF = false; if (ch === "\n") continue; }
+    if (state === 2) {
+      if (ch === '"') state = 3; else field += ch;
+      continue;
+    }
+    if (state === 3) {
+      if (ch === '"') { field += '"'; state = 2; continue; }
+      state = 1;
+    }
+    if (ch === delim) { endField(); state = 0; touched = true; continue; }
+    if (ch === "\r" || ch === "\n") {
+      endRow(); state = 0;
+      if (ch === "\r") skipLF = true;
+      continue;
+    }
+    if (state === 0 && ch === '"') { state = 2; touched = true; continue; }
+    field += ch; state = 1; touched = true;
+  }
+  if (state !== 0 || row.length > 0 || field !== "") endRow();
+  return rows;
+}
+// Exact decimal rounding of a double, half even, like Python round and
+// percent formatting. Returns a decimal string with exactly digits places.
+function roundFixedStr(x, digits) {
+  if (!isFinite(x)) return x > 0 ? "inf" : "-inf";
+  var buf = new DataView(new ArrayBuffer(8));
+  buf.setFloat64(0, x);
+  var bits = buf.getBigUint64(0);
+  var sign = (bits >> 63n) !== 0n;
+  var expBits = Number((bits >> 52n) & 0x7ffn);
+  var frac = bits & ((1n << 52n) - 1n);
+  var mant, e2;
+  if (expBits === 0) { mant = frac; e2 = -1074; }
+  else { mant = frac | (1n << 52n); e2 = expBits - 1075; }
+  var num = mant * (10n ** BigInt(digits));
+  var scaled;
+  if (e2 >= 0) scaled = num << BigInt(e2);
+  else {
+    var shift = BigInt(-e2);
+    var q = num >> shift;
+    var r = num - (q << shift);
+    var half = 1n << (shift - 1n);
+    if (r > half || (r === half && (q & 1n) === 1n)) q += 1n;
+    scaled = q;
+  }
+  var s = scaled.toString();
+  if (digits > 0) {
+    while (s.length <= digits) s = "0" + s;
+    s = s.slice(0, s.length - digits) + "." + s.slice(s.length - digits);
+  }
+  return (sign && scaled !== 0n ? "-" : (sign ? "-" : "")) + s;
+}
+function pyRound(x, digits) { return Number(roundFixedStr(x, digits)); }
+function pyFloatRaw(x) {
+  // Python repr of a float, wrapped for pyJson.
+  if (Number.isNaN(x)) return { __raw: "NaN" };
+  if (!isFinite(x)) return { __raw: x > 0 ? "Infinity" : "-Infinity" };
+  var s = String(x);
+  if (s.indexOf("e") >= 0 || s.indexOf("E") >= 0) {
+    var parts = s.split(/[eE]/);
+    var mant = parts[0], exp = parseInt(parts[1], 10);
+    if (mant.indexOf(".") < 0) mant += ".0";
+    var es = String(Math.abs(exp));
+    if (es.length < 2) es = "0" + es;
+    s = mant + "e" + (exp < 0 ? "-" : "+") + es;
+  } else if (s.indexOf(".") < 0) s += ".0";
+  return { __raw: s };
+}
+function pyJsonEscape(s) {
+  var out = '"';
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charCodeAt(i), ch = s[i];
+    if (ch === '"') out += '\\"';
+    else if (ch === "\\") out += "\\\\";
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (ch === "\b") out += "\\b";
+    else if (ch === "\f") out += "\\f";
+    else if (c < 0x20 || c > 0x7e) {
+      var hex = c.toString(16);
+      while (hex.length < 4) hex = "0" + hex;
+      out += "\\u" + hex;
+    } else out += ch;
+  }
+  return out + '"';
+}
+function pyJson(value, ind) {
+  var pad = " ".repeat(ind), pad2 = " ".repeat(ind + 2);
+  if (value === null || value === undefined) return "null";
+  if (value === true) return "true";
+  if (value === false) return "false";
+  if (typeof value === "bigint") return value.toString();
+  if (value && value.__raw !== undefined) return value.__raw;
+  if (typeof value === "number") return String(value);
+  if (typeof value === "string") return pyJsonEscape(value);
+  if (Array.isArray(value)) {
+    if (!value.length) return "[]";
+    return "[\n" + value.map(function (item) {
+      return pad2 + pyJson(item, ind + 2);
+    }).join(",\n") + "\n" + pad + "]";
+  }
+  var keys = Object.keys(value);
+  if (!keys.length) return "{}";
+  return "{\n" + keys.map(function (k) {
+    return pad2 + pyJsonEscape(k) + ": " + pyJson(value[k], ind + 2);
+  }).join(",\n") + "\n" + pad + "}";
+}
+// Unicode decimal digit blocks: [first code point, value of first].
+var ND_BLOCKS = [[48, 0], [1632, 0], [1776, 0], [1984, 0], [2406, 0], [2534, 0], [2662, 0], [2790, 0], [2918, 0], [3046, 0], [3174, 0], [3302, 0], [3430, 0], [3558, 0], [3664, 0], [3792, 0], [3872, 0], [4160, 0], [4240, 0], [6112, 0], [6160, 0], [6470, 0], [6608, 0], [6784, 0], [6800, 0], [6992, 0], [7088, 0], [7232, 0], [7248, 0], [42528, 0], [43216, 0], [43264, 0], [43472, 0], [43504, 0], [43600, 0], [44016, 0], [65296, 0], [66720, 0], [68912, 0], [69734, 0], [69872, 0], [69942, 0], [70096, 0], [70384, 0], [70736, 0], [70864, 0], [71248, 0], [71360, 0], [71472, 0], [71904, 0], [72016, 0], [72784, 0], [73040, 0], [73120, 0], [73552, 0], [92768, 0], [92864, 0], [93008, 0], [120782, 0], [120792, 0], [120802, 0], [120812, 0], [120822, 0], [123200, 0], [123632, 0], [124144, 0], [125264, 0], [130032, 0]];
+function digitValue(ch) {
+  var cp = ch.codePointAt(0);
+  for (var i = 0; i < ND_BLOCKS.length; i++) {
+    if (cp >= ND_BLOCKS[i][0] && cp < ND_BLOCKS[i][0] + 10) return cp - ND_BLOCKS[i][0];
+  }
+  return null;
+}
+function pyIsDigitStr(s) {
+  // str.isdigit: decimal digits plus other digit-property characters.
+  if (!s) return false;
+  for (const ch of s) {
+    if (digitValue(ch) !== null) continue;
+    if (/[\p{Nd}\u00b2\u00b3\u00b9\u2070-\u2079\u2080-\u2089\u2460-\u2473\u2474-\u2487\u2488-\u249b\u24ea\u24eb-\u24f4\u24f5-\u24fe\u2776-\u277f\u2780-\u2789\u278a-\u2793\u3192-\u3195\u3220-\u3229\u3248-\u324f\u3251-\u325f\u32b1-\u32bf\u00bc-\u00be\u2150-\u215e\u2189]/u.test(ch)) continue;
+    return false;
+  }
+  return true;
+}
+var VERSION = "1.0.0";
+function normalizeDigitsWs(s) {
+  var out = "";
+  for (const ch of String(s)) {
+    var v = digitValue(ch);
+    if (v !== null) out += String(v);
+    else if (PY_SPACE_RE.test(ch)) out += " ";
+    else out += ch;
+  }
+  return out;
+}
+function truncCp(s, n) { return Array.from(String(s)).slice(0, n).join(""); }
+// Decimal subset: {neg, coeff: BigInt, exp} or {special: "inf"|"nan", neg}
+function parseDecimal(text) {
+  var t = normalizeDigitsWs(text);
+  var m = /^([+-]?)(inf(inity)?|nan)$/i.exec(t);
+  if (m) return { special: m[2].toLowerCase() === "nan" ? "nan" : "inf", neg: m[1] === "-" };
+  m = /^([+-]?)(?:(\d(?:_?\d)*)(?:\.(\d(?:_?\d)*)?)?|\.(\d(?:_?\d)*))(?:[eE]([+-]?\d(?:_?\d)*))?$/.exec(t);
+  if (!m) return null;
+  var intPart = (m[2] || "").replace(/_/g, "");
+  var fracPart = (m[3] !== undefined ? m[3] : (m[4] || "")).replace(/_/g, "");
+  var coeffStr = (intPart + fracPart).replace(/^0+(?=\d)/, "");
+  var exp = (m[5] ? parseInt(m[5].replace(/_/g, ""), 10) : 0) - fracPart.length;
+  return { neg: m[1] === "-", coeff: BigInt(coeffStr === "" ? "0" : coeffStr), exp: exp };
+}
+function decIsZero(d) { return !d.special && d.coeff === 0n; }
+function decAdjusted(d) {
+  if (decIsZero(d)) return d.exp;
+  return d.exp + d.coeff.toString().length - 1;
+}
+function decCmp(a, b) {
+  if (a.special || b.special) throw new Error("InvalidOperation");
+  var sa = decIsZero(a) ? 0 : (a.neg ? -1 : 1);
+  var sb = decIsZero(b) ? 0 : (b.neg ? -1 : 1);
+  if (sa !== sb) return sa < sb ? -1 : 1;
+  if (sa === 0) return 0;
+  var aa = decAdjusted(a), ab = decAdjusted(b);
+  var cmp;
+  if (aa !== ab) cmp = aa < ab ? -1 : 1;
+  else {
+    var ca = a.coeff.toString(), cb = b.coeff.toString();
+    var n = Math.max(ca.length, cb.length);
+    ca = ca.padEnd(n, "0"); cb = cb.padEnd(n, "0");
+    cmp = ca === cb ? 0 : (ca < cb ? -1 : 1);
+  }
+  return sa < 0 ? -cmp : cmp;
+}
+function decStr(d) {
+  if (d.special === "inf") return (d.neg ? "-" : "") + "Infinity";
+  if (d.special === "nan") return "NaN";
+  var digits = d.coeff.toString();
+  var sign = d.neg ? "-" : "";
+  var adjusted = decAdjusted(d);
+  if (d.exp <= 0 && adjusted >= -6) {
+    if (d.exp === 0) return sign + digits;
+    var point = digits.length + d.exp;
+    if (point > 0) return sign + digits.slice(0, point) + "." + digits.slice(point);
+    return sign + "0." + "0".repeat(-point) + digits;
+  }
+  var mant = digits.length === 1 ? digits : digits[0] + "." + digits.slice(1);
+  var expStr = String(Math.abs(adjusted));
+  if (expStr.length < 2) expStr = "0" + expStr;
+  return sign + mant + "E" + (adjusted < 0 ? "-" : "+") + expStr;
+}
+function decAddHalf(a, b) {
+  // (a + b) / 2 with Decimal context precision 28, half even.
+  if (a.special || b.special) throw new Error("InvalidOperation");
+  var exp = Math.min(a.exp, b.exp);
+  function scaled(d) {
+    var shift = d.exp - exp;
+    if (shift > 200) {
+      // Far below context precision; keep 60 significant digits.
+      var digits = d.coeff.toString();
+      var keep = digits.slice(0, 60);
+      var val = BigInt(keep) * (10n ** BigInt(60 - keep.length));
+      return { val: d.neg ? -val : val, exp: decAdjusted(d) - 59 };
+    }
+    var v = d.coeff * (10n ** BigInt(shift));
+    return { val: d.neg ? -v : v, exp: exp };
+  }
+  var sa = scaled(a), sb = scaled(b);
+  var commonExp = Math.min(sa.exp, sb.exp);
+  var va = sa.val * (10n ** BigInt(sa.exp - commonExp));
+  var vb = sb.val * (10n ** BigInt(sb.exp - commonExp));
+  var sum = va + vb;
+  // Divide by 2: sum / 2 at exponent commonExp, may need one more digit.
+  var neg = sum < 0n;
+  var mag = neg ? -sum : sum;
+  var coeff, resultExp;
+  if (mag % 2n === 0n) { coeff = mag / 2n; resultExp = commonExp; }
+  else { coeff = mag * 5n; resultExp = commonExp - 1; }
+  // Round to 28 significant digits, half even.
+  var digits = coeff.toString();
+  if (digits.length > 28) {
+    var drop = digits.length - 28;
+    var kept = BigInt(digits.slice(0, 28));
+    var dropped = digits.slice(28);
+    var half = "5" + "0".repeat(drop - 1);
+    if (dropped > half || (dropped === half && kept % 2n === 1n)) kept += 1n;
+    coeff = kept;
+    resultExp += drop;
+    if (coeff.toString().length > 28) { coeff = coeff / 10n; resultExp += 1; }
+  }
+  return { neg: neg && coeff !== 0n, coeff: coeff, exp: resultExp };
+}
+function decMedian(values) {
+  var sorted = values.slice().sort(decCmp);
+  var mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[mid];
+  return decAddHalf(sorted[mid - 1], sorted[mid]);
+}
+var FIELD_HEADERS = [
+  ["title", "Title", []], ["handle", "URL handle", ["Handle"]],
+  ["description", "Description", ["Body (HTML)"]], ["vendor", "Vendor", []],
+  ["type", "Type", []], ["product_category", "Product category", []],
+  ["tags", "Tags", []],
+  ["published", "Published on online store", ["Published"]],
+  ["status", "Status", []],
+  ["option1_name", "Option1 name", []], ["option1_value", "Option1 value", []],
+  ["option2_name", "Option2 name", []], ["option2_value", "Option2 value", []],
+  ["option3_name", "Option3 name", []], ["option3_value", "Option3 value", []],
+  ["sku", "SKU", ["Variant SKU"]],
+  ["barcodes", "Barcodes", ["Barcode", "Variant Barcode"]],
+  ["price", "Price", ["Variant Price"]],
+  ["compare_at", "Compare-at price", ["Variant Compare At Price"]],
+  ["cost", "Cost per item", []],
+  ["inventory_qty", "Inventory quantity", ["Variant Inventory Qty"]],
+  ["inventory_policy", "Inventory policy", ["Variant Inventory Policy"]],
+  ["fulfillment", "Fulfillment service", ["Variant Fulfillment Service"]],
+  ["requires_shipping", "Requires shipping", ["Variant Requires Shipping"]],
+  ["taxable", "Taxable", ["Variant Taxable"]],
+  ["weight", "Weight", ["Variant Grams"]],
+  ["weight_unit", "Weight unit", ["Variant Weight Unit"]],
+  ["image_url", "Product image URL", ["Image Src"]],
+  ["image_position", "Image position", []],
+  ["image_alt", "Image alt text", []],
+  ["variant_image", "Variant image URL", ["Variant Image"]],
+  ["seo_title", "SEO title", []], ["seo_description", "SEO description", []],
+  ["google_category", "Google Shopping / Google Product Category", []],
+  ["google_condition", "Google Shopping / Condition", []],
+  ["google_label_0", "Google Shopping / Custom Label 0", []]
+];
+var SHARED_HEADERS = {
+  title: 1, vendor: 1, type: 1, product_category: 1, tags: 1, status: 1,
+  option1_name: 1, option1_value: 1, option2_name: 1, option2_value: 1,
+  option3_name: 1, option3_value: 1, image_position: 1, image_alt: 1
+};
+var HEADER_MAP = {};
+FIELD_HEADERS.forEach(function (spec) {
+  HEADER_MAP[spec[1].toLowerCase()] = [spec[0], SHARED_HEADERS[spec[0]] ? "shared" : "current"];
+  spec[2].forEach(function (alias) { HEADER_MAP[alias.toLowerCase()] = [spec[0], "legacy"]; });
+});
+var VARIANT_FIELDS = ["option1_value", "option2_value", "option3_value", "sku",
+  "barcodes", "price", "compare_at", "cost", "inventory_qty", "variant_image"];
+var SMART_QUOTES = ["\u201c", "\u201d", "\u2018", "\u2019"];
+var SCI_NOTATION = /^-?\d+(\.\d+)?[eE][+-]?\d+$/;
+var HANDLE_OK = /^[a-z0-9][a-z0-9-]*$/;
+var HANDLE_CHARS = /^[A-Za-z0-9-]+$/;
+var MAX_VARIANTS = 2048, MAX_TAGS = 250, MAX_IMAGES = 250, MAX_BARCODES = 20;
+var SEO_TITLE_MAX = 70, SEO_DESCRIPTION_MAX = 320;
+function gtinCheckDigitOk(digits) {
+  var chars = Array.from(digits);
+  var total = 0;
+  var payload = chars.slice(0, -1).reverse();
+  for (var i = 0; i < payload.length; i++) {
+    var v = digitValue(payload[i]);
+    if (v === null) throw new Error("invalid literal for int() with base 10: " + pyRepr(payload[i]));
+    total += v * (i % 2 === 0 ? 3 : 1);
+  }
+  var last = digitValue(chars[chars.length - 1]);
+  if (last === null) throw new Error("invalid literal for int() with base 10: " + pyRepr(chars[chars.length - 1]));
+  return (10 - total % 10) % 10 === last;
+}
+function parseBarcodes(cell) {
+  var tokens = [];
+  String(cell).split(";").forEach(function (part) {
+    var token = pyStrip(part);
+    if (!token) return;
+    var lowered = token.toLowerCase();
+    var prefixes = ["gtin:", "upc:", "ean:", "isbn:"];
+    for (var i = 0; i < prefixes.length; i++) {
+      if (lowered.slice(0, prefixes[i].length) === prefixes[i]) {
+        token = pyStrip(token.slice(prefixes[i].length));
+        break;
+      }
+    }
+    tokens.push(token);
+  });
+  return tokens;
+}
+function classifyPrice(raw) {
+  var text = pyStrip(raw);
+  if (!text) return { kind: "blank", value: null };
+  if (/[$\u20ac\u00a3\u00a5]/.test(text)) return { kind: "currency_symbol", value: null };
+  var norm = normalizeDigitsWs(text);
+  if (/^-?\d{1,3}(,\d{3})+(\.\d*)?$/.test(norm)) return { kind: "thousands_comma", value: null };
+  if (/^-?\d+,\d{1,2}$/.test(norm)) return { kind: "comma_decimal", value: null };
+  if (SCI_NOTATION.test(norm)) return { kind: "non_numeric", value: null };
+  var value = parseDecimal(text);
+  if (value === null) return { kind: "non_numeric", value: null };
+  if (value.special) throw new Error("InvalidOperation");
+  if (value.neg && !decIsZero(value)) return { kind: "negative", value: value };
+  if (-value.exp > 2) return { kind: "too_many_decimals", value: value };
+  return { kind: "ok", value: value };
+}
+var PRICE_HINTS = {
+  currency_symbol: "Remove the currency symbol; Shopify wants a plain number such as 29.99.",
+  thousands_comma: "Remove the thousands comma; write 1098.90, not 1,098.90.",
+  comma_decimal: "Use a dot decimal; write 18.50, not 18,50.",
+  negative: "Prices cannot be negative; check for a stray minus sign.",
+  non_numeric: "Write a plain number such as 29.99, with no symbols or text."
+};
+function parseBool(raw) {
+  var text = pyStrip(raw).toLowerCase();
+  if (text === "true" || text === "yes" || text === "1") return true;
+  if (text === "false" || text === "no" || text === "0") return false;
+  return null;
+}
+function UsageError(message) { var e = new Error(message); e.isUsageError = true; return e; }
+
+function auditShopify(inputText, options) {
+  var activeOnly = !!options.activeOnly;
+  var verbose = !!options.verbose;
+  var findings = [];
+  var columns = {};
+  var generations = new Set();
+  var unknownColumns = [];
+  var aliasMapUsed = {};
+  var rows = [];
+  var products = new Map();
+  var skipped = [];
+  var tooManyOptionsReported = false;
+  function add(severity, code, message, hint, row, handle, count, examples) {
+    findings.push({
+      severity: severity, code: code, message: message, hint: hint || "",
+      row: row === undefined ? null : row, handle: handle || "",
+      count: count === undefined ? 1 : count, examples: examples || []
+    });
+  }
+  function summarised(code, message, hint, hits) {
+    if (!hits.length) return;
+    if (verbose) {
+      hits.forEach(function (hit) { add("warning", code, message, hint, hit[0], hit[1]); });
+    } else {
+      var examples = [];
+      hits.forEach(function (hit) {
+        if (hit[1] && examples.indexOf(hit[1]) < 0) examples.push(hit[1]);
+      });
+      add("warning", code, message + " (" + hits.length + " affected)", hint,
+        null, "", hits.length, examples.slice(0, 10));
+    }
+  }
+  var bom = inputText.charCodeAt(0) === 0xFEFF;
+  var text = bom ? inputText.slice(1) : inputText;
+  var records = parseCsvRows(text, ",");
+  records.forEach(function (r) { r.forEach(function (f) {
+    if (cpLen(f) > 131072) throw UsageError("could not parse CSV: field larger than field limit (131072)");
+  }); });
+  if (!records.length || !records[0].some(function (c) { return pyStrip(c) !== ""; })) {
+    throw UsageError("file is empty or has no header row");
+  }
+  var header = records[0];
+  // Map header.
+  var seenFields = {};
+  header.forEach(function (name) {
+    var key = pyStrip(name).toLowerCase();
+    if (!key) return;
+    var optionRe = new RegExp("^option[4-9]\\p{Nd}*[" + PY_WS_CLASS + "]+(name|value)$", "u");
+    if (optionRe.test(key)) {
+      if (tooManyOptionsReported) return;
+      tooManyOptionsReported = true;
+      add("error", "too_many_options",
+        "Column " + pyRepr(pyStrip(name)) + " exists; Shopify allows at most three options per product.",
+        "Merge the extra option into one of the first three, or split the product.", 1);
+      return;
+    }
+    if (!HEADER_MAP[key]) { unknownColumns.push(pyStrip(name)); return; }
+    var fieldName = HEADER_MAP[key][0], generation = HEADER_MAP[key][1];
+    if (generation !== "shared") generations.add(generation);
+    if (seenFields[fieldName] !== undefined) {
+      var first = seenFields[fieldName];
+      if (fieldName === "barcodes") {
+        add("error", "both_barcode_columns",
+          "Both " + pyRepr(first) + " and " + pyRepr(pyStrip(name)) +
+          " columns are present; Shopify fails the whole import when Barcode and Barcodes appear together.",
+          "Keep one barcode column and delete the other.", 1);
+      } else {
+        add("error", "duplicate_field_columns",
+          "Both " + pyRepr(first) + " and " + pyRepr(pyStrip(name)) +
+          " columns map to the same field (" + fieldName + "); Shopify cannot tell which one wins.",
+          "Keep one of the two columns and delete the other.", 1);
+      }
+      return;
+    }
+    seenFields[fieldName] = pyStrip(name);
+    columns[fieldName] = pyStrip(name);
+    aliasMapUsed[pyStrip(name)] = fieldName;
+  });
+  var missingCols = [];
+  if (!columns.title) missingCols.push("Title");
+  if (!columns.handle) missingCols.push("URL handle (or legacy Handle)");
+  if (missingCols.length) throw UsageError("missing required column(s): " + missingCols.join(", "));
+  var fieldByIndex = new Map();
+  var usedFields = new Set();
+  header.forEach(function (name, idx) {
+    var key = pyStrip(name).toLowerCase();
+    if (HEADER_MAP[key]) {
+      var fieldName = HEADER_MAP[key][0];
+      if (!usedFields.has(fieldName)) { fieldByIndex.set(idx, fieldName); usedFields.add(fieldName); }
+    }
+  });
+  var smartQuoteRows = [];
+  function hasSmart(cells) {
+    return cells.some(function (c) {
+      return SMART_QUOTES.some(function (q) { return c.indexOf(q) >= 0; });
+    });
+  }
+  if (hasSmart(header)) smartQuoteRows.push(1);
+  for (var ri = 1; ri < records.length; ri++) {
+    var record = records[ri], rowNo = ri + 1;
+    if (!record.some(function (c) { return pyStrip(c) !== ""; })) continue;
+    var row = { _row: rowNo };
+    fieldByIndex.forEach(function (fieldName, idx) {
+      row[fieldName] = idx < record.length ? record[idx] : "";
+    });
+    FIELD_HEADERS.forEach(function (spec) {
+      if (row[spec[0]] === undefined) row[spec[0]] = "";
+    });
+    if (hasSmart(record)) smartQuoteRows.push(rowNo);
+    rows.push(row);
+  }
+  // Group products.
+  rows.forEach(function (row) {
+    var handle = pyStrip(row.handle);
+    row._handle = handle;
+    if (!handle) {
+      add("error", "missing_handle",
+        "Row has no handle, so Shopify cannot attach it to a product.",
+        "Give every row the product handle.", row._row);
+      return;
+    }
+    var product = products.get(handle);
+    if (!product) {
+      product = { handle: handle, rows: [], variants: [], imageRows: [] };
+      products.set(handle, product);
+    }
+    var isFirst = product.rows.length === 0;
+    var hasVariantFields = VARIANT_FIELDS.some(function (f) { return pyStrip(row[f]) !== ""; });
+    var hasImage = pyStrip(row.image_url) !== "";
+    row._isVariant = hasVariantFields || isFirst;
+    product.rows.push(row);
+    if (row._isVariant) product.variants.push(row);
+    if (hasImage) product.imageRows.push(row);
+  });
+  function first(product) { return product.rows[0]; }
+  function statusOf(product) { return pyStrip(first(product).status).toLowerCase(); }
+  function publishedOf(product) {
+    if (!columns.published) return null;
+    return parseBool(first(product).published) === true;
+  }
+  function isActivePublished(product) {
+    if (statusOf(product) !== "active") return false;
+    return publishedOf(product) !== false;
+  }
+  // Checks.
+  if (bom || smartQuoteRows.length) {
+    var bits = [];
+    if (bom) bits.push("a UTF-8 byte order mark");
+    if (smartQuoteRows.length) {
+      bits.push("smart (curly) quotes on row(s) " + smartQuoteRows.slice(0, 5).join(", "));
+    }
+    add("error", "smart_quotes_or_bom",
+      "File contains " + bits.join(" and ") + "; Shopify expects plain UTF-8 with straight quotes.",
+      "Re-save as UTF-8 without BOM and replace curly quotes with straight quotes.", 1);
+  }
+  if (unknownColumns.length) {
+    add("info", "unknown_columns",
+      "Unknown column(s) ignored: " + unknownColumns.join(", "),
+      "Check for renamed or misspelled headers.", 1);
+  }
+  ["status", "published", "sku", "barcodes", "price", "compare_at", "cost",
+   "inventory_qty", "image_url", "seo_title", "seo_description", "vendor",
+   "type", "tags", "google_category"].forEach(function (fieldName) {
+    if (!columns[fieldName]) skipped.push(fieldName);
+  });
+  if (skipped.length) {
+    add("info", "checks_skipped",
+      "No " + skipped.join(", ") + " column(s); checks needing them were skipped.",
+      "Add the column if you want those checks.", 1);
+  }
+  products.forEach(function (product) { checkProduct(product); });
+  checkFileLevel();
+
+  function checkProduct(product) {
+    var handle = product.handle;
+    var firstRow = first(product);
+    var variants = product.variants;
+    if (!HANDLE_CHARS.test(handle)) {
+      add("error", "invalid_handle",
+        "Handle " + pyRepr(handle) + " contains spaces or characters outside letters, numbers and dashes.",
+        "Use lowercase letters, numbers and dashes, for example blue-widget.",
+        firstRow._row, handle);
+    } else if (!HANDLE_OK.test(handle)) {
+      add("warning", "invalid_handle",
+        "Handle " + pyRepr(handle) + " is not lowercase; Shopify will lowercase it on import.",
+        "Lowercase the handle so links match.", firstRow._row, handle);
+    }
+    if (!pyStrip(firstRow.title)) {
+      add("error", "missing_title_first_row",
+        "First row for handle " + pyRepr(handle) + " has a blank Title; Shopify skips the product.",
+        "Put the product title on the first row for the handle.", firstRow._row, handle);
+    }
+    var titleSet = new Set(product.rows.map(function (r) { return pyStrip(r.title); })
+      .filter(function (t) { return t !== ""; }));
+    if (titleSet.size > 1) {
+      add("warning", "handle_title_collision",
+        "Handle " + pyRepr(handle) + " is used with " + titleSet.size +
+        " different titles (" + Array.from(titleSet).sort(cmpPyStr).slice(0, 3).join("; ") +
+        "); Shopify merges them and keeps the first.",
+        "Give each product its own handle, or make the titles match.",
+        firstRow._row, handle);
+    }
+    product.rows.slice(1).forEach(function (row) {
+      [["vendor", "Vendor"], ["status", "Status"]].forEach(function (spec) {
+        var value = pyStrip(row[spec[0]]);
+        var firstValue = pyStrip(firstRow[spec[0]]);
+        if (value && firstValue && value.toLowerCase() !== firstValue.toLowerCase()) {
+          add("warning", "title_handle_mismatch_rows",
+            "Later row repeats a different " + spec[1] + " (" + pyRepr(value) +
+            ") than the first row (" + pyRepr(firstValue) + ") for handle " +
+            pyRepr(handle) + "; Shopify keeps the first.",
+            "Clear " + spec[1] + " on later rows or make it match the first row.",
+            row._row, handle);
+        }
+      });
+    });
+    if (columns.status) {
+      var status = pyStrip(firstRow.status).toLowerCase();
+      if (["active", "draft", "archived"].indexOf(status) < 0) {
+        add("error", "invalid_status",
+          "Status " + pyRepr(pyStrip(firstRow.status)) + " is not active, draft or archived" +
+          (!status ? " (blank is not allowed)" : "") + ".",
+          "Set Status to active, draft or archived on the first row.",
+          firstRow._row, handle);
+      }
+    }
+    if (columns.published) {
+      var rawPub = pyStrip(firstRow.published);
+      if (rawPub && parseBool(rawPub) === null) {
+        add("error", "invalid_published",
+          "Published value " + pyRepr(rawPub) + " is not true or false.",
+          "Use true or false.", firstRow._row, handle);
+      }
+    }
+    checkOptions(product);
+    if (variants.length > MAX_VARIANTS) {
+      add("error", "too_many_variants",
+        "Product " + pyRepr(handle) + " has " + variants.length +
+        " variants; Shopify allows at most " + MAX_VARIANTS + ".",
+        "Split the product or reduce option values.", firstRow._row, handle);
+    }
+    variants.forEach(function (row) { checkVariant(product, row); });
+    checkImages(product);
+    if (columns.tags) {
+      var tags = firstRow.tags.split(",").filter(function (t) { return pyStrip(t) !== ""; });
+      if (tags.length > MAX_TAGS) {
+        add("warning", "too_many_tags",
+          "Product " + pyRepr(handle) + " has " + tags.length +
+          " tags; Shopify allows at most " + MAX_TAGS + ".",
+          "Trim the tag list.", firstRow._row, handle);
+      }
+    }
+    if (cpLen(pyStrip(firstRow.seo_title)) > SEO_TITLE_MAX) {
+      add("warning", "seo_title_too_long",
+        "SEO title is " + cpLen(pyStrip(firstRow.seo_title)) + " characters; over " +
+        SEO_TITLE_MAX + " it is usually truncated in search results.",
+        "Shorten the SEO title.", firstRow._row, handle);
+    }
+    if (cpLen(pyStrip(firstRow.seo_description)) > SEO_DESCRIPTION_MAX) {
+      add("warning", "seo_description_too_long",
+        "SEO description is " + cpLen(pyStrip(firstRow.seo_description)) +
+        " characters; over " + SEO_DESCRIPTION_MAX + " it is usually truncated.",
+        "Shorten the SEO description.", firstRow._row, handle);
+    }
+  }
+  function checkOptions(product) {
+    var handle = product.handle;
+    var variants = product.variants;
+    [1, 2, 3].forEach(function (i) {
+      var names = new Set(product.rows.map(function (r) { return pyStrip(r["option" + i + "_name"]); })
+        .filter(function (n) { return n !== ""; }));
+      if (names.size > 1) {
+        add("error", "option_name_mismatch",
+          "Rows for " + pyRepr(handle) + " disagree on Option" + i + " name (" +
+          Array.from(names).sort(cmpPyStr).join(", ") + ").",
+          "Use one Option" + i + " name for the whole product.",
+          first(product)._row, handle);
+      }
+      var hasValue = variants.some(function (r) { return pyStrip(r["option" + i + "_value"]) !== ""; });
+      if (hasValue && names.size === 0) {
+        add("error", "option_name_mismatch",
+          "Option" + i + " values are set for " + pyRepr(handle) +
+          " but Option" + i + " name is blank.",
+          "Name the option, for example Size or Colour.",
+          first(product)._row, handle);
+      }
+    });
+    var seen = new Map();
+    variants.forEach(function (row) {
+      var tuple = [1, 2, 3].map(function (i) {
+        return pyStrip(row["option" + i + "_value"]).toLowerCase();
+      });
+      var key = tuple.join("\u0000");
+      if (seen.has(key) && variants.length > 1) {
+        add("error", "duplicate_option_tuple",
+          "Variant rows " + seen.get(key) + " and " + row._row + " for " +
+          pyRepr(handle) + " have the same option values (" +
+          (tuple.filter(function (v) { return v !== ""; }).join(" / ") || "all blank") +
+          "); Shopify says options are not unique.",
+          "Change or delete one of the duplicate variants.", row._row, handle);
+      } else if (!seen.has(key)) seen.set(key, row._row);
+    });
+    var values = variants.map(function (r) { return pyStrip(r.option1_value); });
+    if (variants.length > 1) {
+      variants.forEach(function (row) {
+        if (!pyStrip(row.option1_value)) {
+          add("error", "blank_option_value",
+            "Multi-variant product " + pyRepr(handle) +
+            " has a variant row with a blank Option1 value.",
+            "Give every variant an Option1 value.", row._row, handle);
+        }
+      });
+      if (values.some(function (v) { return v.toLowerCase() === "default title"; }) &&
+          values.some(function (v) { return v !== "" && v.toLowerCase() !== "default title"; })) {
+        add("error", "blank_option_value",
+          "Product " + pyRepr(handle) + " mixes Default Title with named Option1 values.",
+          "Replace Default Title with a real option value.",
+          first(product)._row, handle);
+      }
+    }
+  }
+  function checkVariant(product, row) {
+    var handle = product.handle;
+    var rowNo = row._row;
+    var status = statusOf(product);
+    var price = null;
+    if (columns.price) {
+      var classified = classifyPrice(row.price);
+      if (classified.kind === "blank") {
+        add("warning", "blank_price",
+          "Variant row has a blank Price; Shopify defaults it to 0.00.",
+          "Set a price, or 0.00 if free on purpose.", rowNo, handle);
+        price = { neg: false, coeff: 0n, exp: 0 };
+      } else if (classified.kind === "too_many_decimals") {
+        add("warning", "price_too_many_decimals",
+          "Price " + pyRepr(pyStrip(row.price)) + " has more than two decimal places.",
+          "Round to two decimal places.", rowNo, handle);
+        price = classified.value;
+      } else if (classified.kind !== "ok") {
+        add("error", "invalid_price",
+          "Price " + pyRepr(pyStrip(row.price)) + " is not a plain number.",
+          PRICE_HINTS[classified.kind], rowNo, handle);
+        price = null;
+      } else price = classified.value;
+    }
+    [["compare_at", "invalid_compare_at_price", "Compare-at price"],
+     ["cost", "invalid_cost", "Cost per item"]].forEach(function (spec) {
+      var fieldName = spec[0];
+      if (!columns[fieldName]) return;
+      var result = classifyPrice(row[fieldName]);
+      if (result.kind === "blank") return;
+      if (result.kind !== "ok" && result.kind !== "too_many_decimals") {
+        add("error", spec[1],
+          spec[2] + " " + pyRepr(pyStrip(row[fieldName])) + " is not a plain number.",
+          PRICE_HINTS[result.kind], rowNo, handle);
+        return;
+      }
+      if (price === null) return;
+      if (fieldName === "compare_at" && decCmp(result.value, price) <= 0) {
+        add("warning", "compare_at_below_price",
+          "Compare-at price " + decStr(result.value) + " is not above Price " +
+          decStr(price) + ", so no sale badge shows.",
+          "Raise compare-at above price or clear it.", rowNo, handle);
+      }
+      if (fieldName === "cost" && decCmp(result.value, price) > 0) {
+        add("warning", "cost_above_price",
+          "Cost per item " + decStr(result.value) + " is above Price " +
+          decStr(price) + " (negative margin).",
+          "Check the cost and price for a typo.", rowNo, handle);
+      }
+    });
+    if (price !== null && decIsZero(price) && isActivePublished(product)) {
+      if (!activeOnly || publishedOf(product) === true) {
+        add("warning", "zero_price_active",
+          "Price is 0.00 on an active, published product; it will sell for free.",
+          "Set a price or move the product to draft.", rowNo, handle);
+      }
+    }
+    if (columns.inventory_qty) {
+      var rawInv = pyStrip(row.inventory_qty);
+      if (rawInv) {
+        var normInv = normalizeDigitsWs(rawInv);
+        if (/^-?\d+$/.test(normInv)) {
+          if (status === "archived") {
+            add("warning", "inventory_without_tracking_hint",
+              "Inventory quantity " + rawInv +
+              " is set on an archived product (dead stock in the file).",
+              "Clear it or unarchive the product.", rowNo, handle);
+          }
+        } else if (/^-?\d+\.0+$/.test(normInv)) {
+          add("error", "invalid_inventory_qty",
+            "Inventory quantity " + pyRepr(rawInv) +
+            " is not a whole number; a formatted spreadsheet column is the usual cause.",
+            "Write " + rawInv.split(".")[0] + " with no decimal places.",
+            rowNo, handle);
+        } else {
+          add("error", "invalid_inventory_qty",
+            "Inventory quantity " + pyRepr(rawInv) + " is not a whole number.",
+            "Write a whole number such as 12.", rowNo, handle);
+        }
+      }
+    }
+    if (columns.inventory_policy) {
+      var policy = pyStrip(row.inventory_policy).toLowerCase();
+      if (policy && policy !== "deny" && policy !== "continue") {
+        add("error", "invalid_inventory_policy",
+          "Inventory policy " + pyRepr(pyStrip(row.inventory_policy)) +
+          " is not deny or continue.",
+          "Use deny (stop selling at zero) or continue (keep selling).",
+          rowNo, handle);
+      }
+    }
+    var weight = null;
+    if (columns.weight && pyStrip(row.weight)) {
+      var weightResult = classifyPrice(row.weight);
+      if (weightResult.kind !== "ok" && weightResult.kind !== "too_many_decimals") {
+        add("error", "invalid_weight",
+          "Weight " + pyRepr(pyStrip(row.weight)) +
+          " is not a plain non-negative number.",
+          "Write a plain number such as 0.5.", rowNo, handle);
+        weight = null;
+      } else {
+        weight = weightResult.value;
+        if (columns.weight_unit && pyStrip(row.weight_unit) &&
+            ["g", "kg", "oz", "lb"].indexOf(pyStrip(row.weight_unit).toLowerCase()) < 0) {
+          add("error", "invalid_weight",
+            "Weight unit " + pyRepr(pyStrip(row.weight_unit)) + " is not g, kg, oz or lb.",
+            "Use g, kg, oz or lb.", rowNo, handle);
+        }
+      }
+    }
+    if (columns.requires_shipping) {
+      var rawShip = pyStrip(row.requires_shipping);
+      if (rawShip && parseBool(rawShip) === null) {
+        add("error", "invalid_boolean",
+          "Requires shipping " + pyRepr(rawShip) + " is not true or false.",
+          "Use true or false.", rowNo, handle);
+      } else if (parseBool(rawShip) === true && (weight === null || decIsZero(weight))) {
+        add("warning", "requires_shipping_no_weight",
+          "Requires shipping is true but Weight is blank or zero, so shipping rates will be wrong.",
+          "Add a weight, or set Requires shipping to false for digital goods.",
+          rowNo, handle);
+      }
+    }
+    if (columns.taxable) {
+      var rawTax = pyStrip(row.taxable);
+      if (rawTax && parseBool(rawTax) === null) {
+        add("error", "invalid_boolean",
+          "Taxable " + pyRepr(rawTax) + " is not true or false.",
+          "Use true or false.", rowNo, handle);
+      }
+    }
+    var sku = pyStrip(row.sku);
+    if (sku && SCI_NOTATION.test(normalizeDigitsWs(sku))) {
+      add("warning", "scientific_notation_barcode_or_sku",
+        "SKU " + pyRepr(sku) +
+        " looks like spreadsheet scientific notation; the original digits are unrecoverable from this file.",
+        "Re-enter the SKU from the source system and format the column as text.",
+        rowNo, handle);
+    }
+    if (columns.barcodes) {
+      var tokens = parseBarcodes(row.barcodes);
+      if (tokens.length > MAX_BARCODES) {
+        add("warning", "too_many_barcodes",
+          "Variant has " + tokens.length + " barcodes; Shopify allows at most " +
+          MAX_BARCODES + ".", "Trim the barcode list.", rowNo, handle);
+      }
+      tokens.forEach(function (token) {
+        if (SCI_NOTATION.test(normalizeDigitsWs(token))) {
+          add("warning", "scientific_notation_barcode_or_sku",
+            "Barcode " + pyRepr(token) +
+            " looks like spreadsheet scientific notation; the original digits are unrecoverable from this file.",
+            "Re-enter the barcode from the product and format the column as text.",
+            rowNo, handle);
+        } else if (pyIsDigitStr(token)) {
+          if ([8, 12, 13, 14].indexOf(cpLen(token)) >= 0) {
+            if (!gtinCheckDigitOk(token)) {
+              add("warning", "barcode_check_digit",
+                "Barcode " + token + " is " + cpLen(token) +
+                " digits but fails the GTIN check digit; one digit is likely mistyped.",
+                "Check the barcode against the printed label.", rowNo, handle);
+            }
+          } else {
+            add("warning", "barcode_unusual_length",
+              "Barcode " + token + " is " + cpLen(token) +
+              " digits; GTIN barcodes are 8, 12, 13 or 14 digits.",
+              "Check for a dropped leading zero or a truncated paste.",
+              rowNo, handle);
+          }
+        }
+      });
+    }
+  }
+  function checkImageUrl(url, rowNo, handle) {
+    if (url.slice(0, 7) === "http://") {
+      add("warning", "image_not_https",
+        "Image URL starts with http://, not https://.",
+        "Use the https:// version of the URL.", rowNo, handle);
+    } else if (url.slice(0, 8) !== "https://") {
+      add("warning", "image_not_https",
+        "Image URL " + pyRepr(truncCp(url, 60)) + " has no https:// scheme.",
+        "Use a full https:// URL.", rowNo, handle);
+    }
+  }
+  function checkImages(product) {
+    var handle = product.handle;
+    var gallery = product.imageRows.map(function (r) { return pyStrip(r.image_url); });
+    if (columns.image_url && gallery.length === 0) {
+      if (!activeOnly || isActivePublished(product)) {
+        add("warning", "no_image",
+          "Product " + pyRepr(handle) + " has no image URL on any row.",
+          "Add at least one product image.", first(product)._row, handle);
+      }
+    }
+    if (product.imageRows.length > MAX_IMAGES) {
+      add("warning", "too_many_images",
+        "Product " + pyRepr(handle) + " has " + product.imageRows.length +
+        " image rows; Shopify allows at most " + MAX_IMAGES + ".",
+        "Trim the image list.", first(product)._row, handle);
+    }
+    var positions = new Map();
+    product.imageRows.forEach(function (row) {
+      var url = pyStrip(row.image_url);
+      checkImageUrl(url, row._row, handle);
+      var posRaw = pyStrip(row.image_position);
+      if (!posRaw) return;
+      if (!/^\d+$/.test(normalizeDigitsWs(posRaw))) {
+        add("error", "invalid_image_position",
+          "Image position " + pyRepr(posRaw) + " is not a whole number.",
+          "Use 1, 2, 3 and so on.", row._row, handle);
+        return;
+      }
+      var pos = BigInt(normalizeDigitsWs(posRaw));
+      if (positions.has(pos) && positions.get(pos)[0] !== url) {
+        add("error", "duplicate_image_position",
+          "Image position " + pos.toString() + " for " + pyRepr(handle) +
+          " has two different URLs (rows " + positions.get(pos)[1] +
+          " and " + row._row + ").",
+          "Give each image its own position.", row._row, handle);
+      } else if (!positions.has(pos)) positions.set(pos, [url, row._row]);
+    });
+    var gallerySet = new Set(gallery);
+    product.variants.forEach(function (row) {
+      var variantImage = pyStrip(row.variant_image);
+      if (!variantImage) return;
+      checkImageUrl(variantImage, row._row, handle);
+      if (!gallerySet.has(variantImage)) {
+        add("warning", "variant_image_not_in_gallery",
+          "Variant image URL is not among the product image URLs for " +
+          pyRepr(handle) +
+          " (exact match, query string included), so the variant will show no image.",
+          "Add the same URL as a product image, or point the variant at a gallery image.",
+          row._row, handle);
+      }
+    });
+  }
+  function checkFileLevel() {
+    var skuRows = new Map();
+    products.forEach(function (product) {
+      product.variants.forEach(function (row) {
+        var sku = pyStrip(row.sku);
+        if (sku) {
+          if (!skuRows.has(sku)) skuRows.set(sku, []);
+          skuRows.get(sku).push([row._row, product.handle]);
+        }
+      });
+    });
+    Array.from(skuRows.keys()).sort(cmpPyStr).forEach(function (sku) {
+      var hits = skuRows.get(sku);
+      if (hits.length > 1) {
+        var handles = Array.from(new Set(hits.map(function (h) { return h[1]; }))).sort(cmpPyStr);
+        add("warning", "duplicate_sku",
+          "SKU " + pyRepr(sku) + " appears on " + hits.length +
+          " variant rows (handles: " + handles.join(", ") +
+          "); warehouse and channel sync will confuse them.",
+          "Give each variant a unique SKU.", hits[0][0], hits[0][1],
+          1, hits.map(function (h) { return h[1]; }));
+      }
+    });
+    var barcodeHandles = new Map();
+    products.forEach(function (product) {
+      product.variants.forEach(function (row) {
+        parseBarcodes(row.barcodes).forEach(function (token) {
+          if (!barcodeHandles.has(token)) barcodeHandles.set(token, new Set());
+          barcodeHandles.get(token).add(product.handle);
+        });
+      });
+    });
+    Array.from(barcodeHandles.keys()).sort(cmpPyStr).forEach(function (token) {
+      var handles = Array.from(barcodeHandles.get(token)).sort(cmpPyStr);
+      if (handles.length > 1) {
+        add("warning", "duplicate_barcode",
+          "Barcode " + token + " is used by " + handles.length +
+          " different products (" + handles.join(", ") + ").",
+          "Each product needs its own barcode.", null, handles[0], 1, handles);
+      }
+    });
+    var variants = [];
+    products.forEach(function (p) {
+      p.variants.forEach(function (r) { variants.push([p, r]); });
+    });
+    if (columns.sku) {
+      summarised("missing_sku",
+        "Variant rows with a blank SKU; orders and stock sync have nothing to match on",
+        "Add a SKU to every variant.",
+        variants.filter(function (pair) { return !pyStrip(pair[1].sku); })
+          .map(function (pair) { return [pair[1]._row, pair[0].handle]; }));
+    }
+    if (columns.barcodes) {
+      var barcodeHits = [];
+      variants.forEach(function (pair) {
+        if (statusOf(pair[0]) !== "active") return;
+        if (activeOnly && publishedOf(pair[0]) !== true) return;
+        if (!parseBarcodes(pair[1].barcodes).length) {
+          barcodeHits.push([pair[1]._row, pair[0].handle]);
+        }
+      });
+      summarised("missing_barcode",
+        "Active product variants with no barcode; this feeds Google Merchant Center disapprovals (see merchant-feed-doctor)",
+        "Add the GTIN barcode from the product label.", barcodeHits);
+    }
+    if (columns.image_url && columns.image_alt) {
+      var altHits = [];
+      products.forEach(function (p) {
+        p.imageRows.forEach(function (r) {
+          if (!pyStrip(r.image_alt)) altHits.push([r._row, p.handle]);
+        });
+      });
+      summarised("missing_image_alt",
+        "Image rows with blank alt text; accessibility and image search both lose",
+        "Describe each image in a few words.", altHits);
+    }
+    [["seo_title", "missing_seo_title",
+      "Products with a blank SEO title; Shopify falls back to the product title",
+      "Write a search title under 70 characters."],
+     ["seo_description", "missing_seo_description",
+      "Products with a blank SEO description; search engines invent one from the page",
+      "Write a search description under 320 characters."],
+     ["vendor", "missing_vendor", "Products with a blank Vendor",
+      "Set the vendor or brand."],
+     ["type", "missing_type", "Products with a blank Type",
+      "Set a product type for collections and filters."],
+     ["tags", "missing_tags", "Products with no Tags",
+      "Add tags for collections, filters and search."]].forEach(function (spec) {
+      if (!columns[spec[0]]) return;
+      var hits = [];
+      products.forEach(function (p) {
+        if (!pyStrip(first(p)[spec[0]])) hits.push([first(p)._row, p.handle]);
+      });
+      summarised(spec[1], spec[2], spec[3], hits);
+    });
+    if (columns.google_category) {
+      var googleHits = [];
+      products.forEach(function (p) {
+        if (statusOf(p) !== "active") return;
+        if (activeOnly && publishedOf(p) !== true) return;
+        if (!pyStrip(first(p).google_category)) googleHits.push([first(p)._row, p.handle]);
+      });
+      summarised("google_category_missing",
+        "Active products with a blank Google Shopping product category",
+        "Set the Google product category for Shopping feeds.", googleHits);
+    }
+  }
+  function groupTable(fieldName) {
+    var groups = new Map();
+    products.forEach(function (p) {
+      var name = pyStrip(first(p)[fieldName]) || "(blank)";
+      if (!groups.has(name)) groups.set(name, { name: name, products: 0, variants: 0 });
+      var entry = groups.get(name);
+      entry.products++;
+      entry.variants += p.variants.length;
+    });
+    return Array.from(groups.values()).sort(function (a, b) {
+      return (b.products - a.products) || cmpPyStr(a.name, b.name);
+    }).slice(0, 10);
+  }
+  function priceByVendor() {
+    var byVendor = new Map();
+    products.forEach(function (p) {
+      var vendor = pyStrip(first(p).vendor) || "(blank)";
+      p.variants.forEach(function (row) {
+        var result = classifyPrice(row.price);
+        if ((result.kind === "ok" || result.kind === "too_many_decimals") && result.value) {
+          if (!byVendor.has(vendor)) byVendor.set(vendor, []);
+          byVendor.get(vendor).push(result.value);
+        }
+      });
+    });
+    return Array.from(byVendor.keys()).sort(cmpPyStr).map(function (vendor) {
+      var values = byVendor.get(vendor);
+      var sorted = values.slice().sort(decCmp);
+      return {
+        vendor: vendor, priced_variants: values.length,
+        min: decStr(sorted[0]), median: decStr(decMedian(values)),
+        max: decStr(sorted[sorted.length - 1])
+      };
+    }).slice(0, 10);
+  }
+  function coverage(variants, imageRows) {
+    function pct(present, total) { return total ? pyRound(100.0 * present / total, 1) : 100.0; }
+    var productList = Array.from(products.values());
+    var cov = {};
+    if (columns.sku) {
+      var presentSku = variants.filter(function (r) { return pyStrip(r.sku) !== ""; }).length;
+      cov.sku = { present: presentSku, total: variants.length, percent: pct(presentSku, variants.length) };
+    }
+    if (columns.barcodes) {
+      var presentBarcode = variants.filter(function (r) { return parseBarcodes(r.barcodes).length > 0; }).length;
+      cov.barcode = { present: presentBarcode, total: variants.length, percent: pct(presentBarcode, variants.length) };
+    }
+    if (columns.image_url) {
+      var presentImage = productList.filter(function (p) { return p.imageRows.length > 0; }).length;
+      cov.image = { present: presentImage, total: productList.length, percent: pct(presentImage, productList.length) };
+    }
+    if (columns.image_alt) {
+      var presentAlt = imageRows.filter(function (r) { return pyStrip(r.image_alt) !== ""; }).length;
+      cov.image_alt = { present: presentAlt, total: imageRows.length, percent: pct(presentAlt, imageRows.length) };
+    }
+    [["seo_title", "seo_title"], ["vendor", "vendor"], ["tags", "tags"]].forEach(function (spec) {
+      if (!columns[spec[0]]) return;
+      var present = productList.filter(function (p) { return pyStrip(first(p)[spec[0]]) !== ""; }).length;
+      cov[spec[1]] = { present: present, total: productList.length, percent: pct(present, productList.length) };
+    });
+    return cov;
+  }
+  function summary() {
+    var variants = [], imageRows = [];
+    products.forEach(function (p) {
+      variants = variants.concat(p.variants);
+      imageRows = imageRows.concat(p.imageRows);
+    });
+    var prices = [], zeroPrices = 0;
+    variants.forEach(function (row) {
+      var result = classifyPrice(row.price);
+      if ((result.kind === "ok" || result.kind === "too_many_decimals") && result.value) {
+        prices.push(result.value);
+        if (decIsZero(result.value)) zeroPrices++;
+      }
+    });
+    var inventoryTotal = 0n, outOfStock = 0, negativeInventory = 0;
+    variants.forEach(function (row) {
+      var raw = pyStrip(row.inventory_qty);
+      if (/^-?\d+$/.test(normalizeDigitsWs(raw))) {
+        var qty = BigInt(normalizeDigitsWs(raw));
+        inventoryTotal += qty;
+        if (qty === 0n) outOfStock++;
+        if (qty < 0n) negativeInventory++;
+      }
+    });
+    var errors = 0, warnings = 0, infos = 0;
+    findings.forEach(function (f) {
+      if (f.severity === "error") errors += f.count;
+      else if (f.severity === "warning") warnings += f.count;
+      else infos += f.count;
+    });
+    var health = 100;
+    if (rows.length) {
+      health = Math.max(0, Number(roundFixedStr(100 - (100 * errors + 20 * warnings) / rows.length, 0)));
+    }
+    var generation = generations.size > 1 ? "mixed" :
+      (generations.size ? Array.from(generations)[0] : "shared headers only");
+    var largest = null;
+    products.forEach(function (p) {
+      if (largest === null || p.variants.length > largest[1]) largest = [p.handle, p.variants.length];
+    });
+    var statusSplit = {}, publishedSplit = {};
+    products.forEach(function (p) {
+      var status = statusOf(p) || "(blank)";
+      statusSplit[status] = (statusSplit[status] || 0) + 1;
+      var published = publishedOf(p);
+      var key = published ? "published" : (published === false ? "not published" : "unknown");
+      publishedSplit[key] = (publishedSplit[key] || 0) + 1;
+    });
+    var sortedPrices = prices.slice().sort(decCmp);
+    return {
+      rows: rows.length, products: products.size, variants: variants.length,
+      image_rows: imageRows.length,
+      average_variants_per_product: products.size ? pyRound(variants.length / products.size, 2) : 0,
+      largest_product: largest ? { handle: largest[0], variants: largest[1] } : null,
+      header_generation: generation,
+      alias_map_used: aliasMapUsed,
+      unknown_columns: unknownColumns.slice(),
+      checks_skipped: skipped.slice(),
+      errors: errors, warnings: warnings, infos: infos,
+      health_score: health,
+      status_split: statusSplit, published_split: publishedSplit,
+      vendor_table: groupTable("vendor"), type_table: groupTable("type"),
+      price_stats: {
+        count: prices.length,
+        min: prices.length ? decStr(sortedPrices[0]) : null,
+        median: prices.length ? decStr(decMedian(prices)) : null,
+        max: prices.length ? decStr(sortedPrices[sortedPrices.length - 1]) : null,
+        zero_prices: zeroPrices
+      },
+      price_by_vendor: priceByVendor(),
+      inventory: {
+        total_units: inventoryTotal, out_of_stock_variants: outOfStock,
+        negative_inventory_variants: negativeInventory
+      },
+      coverage: coverage(variants, imageRows)
+    };
+  }
+  return { findings: findings, summary: summary };
+}
+function findingsByCode(findings) {
+  var grouped = new Map();
+  findings.forEach(function (finding) {
+    var key = finding.code + "\u0000" + finding.severity;
+    if (!grouped.has(key)) {
+      grouped.set(key, { code: finding.code, severity: finding.severity, count: 0, examples: [] });
+    }
+    var entry = grouped.get(key);
+    entry.count += finding.count;
+    var candidates = (finding.handle ? [finding.handle] : []).concat(finding.examples);
+    candidates.forEach(function (example) {
+      if (example && entry.examples.indexOf(example) < 0) entry.examples.push(example);
+    });
+  });
+  var order = { error: 0, warning: 1, info: 2 };
+  return Array.from(grouped.values()).sort(function (a, b) {
+    return (order[a.severity] - order[b.severity]) || (b.count - a.count) || cmpPyStr(a.code, b.code);
+  });
+}
+function renderText(fileName, auditor, maxExamples) {
+  var summary = auditor.summary();
+  var lines = [];
+  lines.push("shopify-product-doctor " + VERSION);
+  lines.push("File: " + fileName);
+  lines.push("Rows: " + summary.rows + "  Products: " + summary.products +
+    "  Variants: " + summary.variants + "  Image rows: " + summary.image_rows);
+  lines.push("Header generation: " + summary.header_generation);
+  lines.push("Health score: " + summary.health_score +
+    "/100 (100 minus (100 x errors + 20 x warnings) / rows)");
+  lines.push("Findings: " + summary.errors + " errors, " + summary.warnings +
+    " warnings, " + summary.infos + " info");
+  if (summary.largest_product) {
+    var avg = summary.average_variants_per_product;
+    var avgText = typeof avg === "number" && summary.products ? pyFloatRaw(avg).__raw : String(avg);
+    lines.push("Average variants per product: " + avgText + "  Largest: " +
+      summary.largest_product.handle + " (" + summary.largest_product.variants + ")");
+  }
+  function splitText(split) {
+    return Object.keys(split).sort(cmpPyStr).map(function (k) { return k + " " + split[k]; }).join(", ");
+  }
+  lines.push("Status split: " + splitText(summary.status_split));
+  lines.push("Published split: " + splitText(summary.published_split));
+  var price = summary.price_stats;
+  if (price.count) {
+    lines.push("Prices: " + price.count + " priced variants, min " + price.min +
+      ", median " + price.median + ", max " + price.max + ", " +
+      price.zero_prices + " at zero");
+  }
+  var inv = summary.inventory;
+  lines.push("Inventory: " + inv.total_units.toString() + " total units, " +
+    inv.out_of_stock_variants + " out of stock, " +
+    inv.negative_inventory_variants + " negative");
+  lines.push("");
+  lines.push("Vendor table (top 10)");
+  lines.push(padRightCp("Vendor", 28) + " " + padLeftCp("Products", 9) + " " + padLeftCp("Variants", 9));
+  summary.vendor_table.forEach(function (entry) {
+    lines.push(padRightCp(truncCp(entry.name, 28), 28) + " " +
+      padLeftCp(String(entry.products), 9) + " " + padLeftCp(String(entry.variants), 9));
+  });
+  lines.push("");
+  lines.push("Type table (top 10)");
+  lines.push(padRightCp("Type", 28) + " " + padLeftCp("Products", 9) + " " + padLeftCp("Variants", 9));
+  summary.type_table.forEach(function (entry) {
+    lines.push(padRightCp(truncCp(entry.name, 28), 28) + " " +
+      padLeftCp(String(entry.products), 9) + " " + padLeftCp(String(entry.variants), 9));
+  });
+  if (summary.price_by_vendor.length) {
+    lines.push("");
+    lines.push("Price summary by vendor");
+    lines.push(padRightCp("Vendor", 28) + " " + padLeftCp("Priced", 8) + " " +
+      padLeftCp("Min", 10) + " " + padLeftCp("Median", 10) + " " + padLeftCp("Max", 10));
+    summary.price_by_vendor.forEach(function (entry) {
+      lines.push(padRightCp(truncCp(entry.vendor, 28), 28) + " " +
+        padLeftCp(String(entry.priced_variants), 8) + " " +
+        padLeftCp(entry.min, 10) + " " + padLeftCp(entry.median, 10) + " " +
+        padLeftCp(entry.max, 10));
+    });
+  }
+  lines.push("");
+  lines.push("Coverage");
+  lines.push(padRightCp("Field", 14) + " " + padLeftCp("Present", 9) + " " +
+    padLeftCp("Total", 9) + " " + padLeftCp("%", 8));
+  Object.keys(summary.coverage).forEach(function (label) {
+    var entry = summary.coverage[label];
+    lines.push(padRightCp(label, 14) + " " + padLeftCp(String(entry.present), 9) +
+      " " + padLeftCp(String(entry.total), 9) + " " +
+      padLeftCp(roundFixedStr(entry.percent, 1) + "%", 8));
+  });
+  var grouped = findingsByCode(auditor.findings);
+  lines.push("");
+  lines.push("Findings by check code (count is affected rows or products; % is of data rows)");
+  if (!grouped.length) lines.push("No findings. The file is clean.");
+  grouped.forEach(function (entry) {
+    var pct = summary.rows ? 100.0 * entry.count / summary.rows : 0.0;
+    lines.push("[" + entry.severity + "] " + entry.code + " x" + entry.count +
+      " (" + roundFixedStr(pct, 1) + "%) examples: " +
+      (entry.examples.slice(0, maxExamples).join(", ") || "-"));
+  });
+  var top = grouped.filter(function (e) { return e.severity !== "info"; }).slice(0, 5);
+  if (top.length) {
+    lines.push("");
+    lines.push("Top fixes");
+    top.forEach(function (entry, i) {
+      var sample = auditor.findings.filter(function (f) { return f.code === entry.code; })[0];
+      lines.push((i + 1) + ". " + entry.code + " (" + entry.count + " affected): " +
+        (sample.hint || sample.message));
+    });
+  }
+  lines.push("");
+  lines.push("Findings detail");
+  if (!auditor.findings.length) lines.push("None.");
+  var order = { error: 0, warning: 1, info: 2 };
+  auditor.findings.slice().sort(function (a, b) {
+    return (order[a.severity] - order[b.severity]) || cmpPyStr(a.code, b.code) ||
+      ((a.row || 0) - (b.row || 0));
+  }).forEach(function (finding) {
+    var where = finding.row ? "row " + finding.row : "file";
+    if (finding.handle) where += ", " + finding.handle;
+    lines.push("[" + finding.severity + "] " + finding.code + " (" + where + "): " +
+      finding.message + " Fix: " + finding.hint);
+  });
+  return lines.join("\n") + "\n";
+}
+function summaryJson(summary) {
+  var cov = {};
+  Object.keys(summary.coverage).forEach(function (label) {
+    var entry = summary.coverage[label];
+    cov[label] = { present: entry.present, total: entry.total, percent: pyFloatRaw(entry.percent) };
+  });
+  return {
+    rows: summary.rows, products: summary.products, variants: summary.variants,
+    image_rows: summary.image_rows,
+    average_variants_per_product: summary.products ?
+      pyFloatRaw(summary.average_variants_per_product) : summary.average_variants_per_product,
+    largest_product: summary.largest_product,
+    header_generation: summary.header_generation,
+    alias_map_used: summary.alias_map_used,
+    unknown_columns: summary.unknown_columns,
+    checks_skipped: summary.checks_skipped,
+    errors: summary.errors, warnings: summary.warnings, infos: summary.infos,
+    health_score: summary.health_score,
+    status_split: summary.status_split, published_split: summary.published_split,
+    vendor_table: summary.vendor_table, type_table: summary.type_table,
+    price_stats: summary.price_stats, price_by_vendor: summary.price_by_vendor,
+    inventory: summary.inventory, coverage: cov
+  };
+}
+function renderJson(fileName, auditor) {
+  return pyJson({
+    tool: "shopify-product-doctor", version: VERSION, file: fileName,
+    summary: summaryJson(auditor.summary()),
+    findings_by_code: findingsByCode(auditor.findings),
+    findings: auditor.findings.map(function (f) {
+      return {
+        severity: f.severity, code: f.code, message: f.message, hint: f.hint,
+        row: f.row, handle: f.handle, count: f.count, examples: f.examples
+      };
+    })
+  }, 0) + "\n";
+}
+function csvField(value) {
+  var s = String(value);
+  if (/[",\r\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+  return s;
+}
+function renderCsv(auditor) {
+  var lines = [["severity", "code", "row", "handle", "count", "message", "hint"].join(",")];
+  auditor.findings.forEach(function (f) {
+    lines.push([f.severity, f.code, f.row || "", f.handle, f.count, f.message, f.hint]
+      .map(csvField).join(","));
+  });
+  return lines.join("\n") + "\n";
+}
+window.runTool = function (inputText, options) {
+  options = options || {};
+  try {
+    var maxExamples = 3;
+    if (options.maxExamples !== undefined && options.maxExamples !== null &&
+        String(options.maxExamples) !== "") {
+      var t = pyStrip(String(options.maxExamples));
+      if (!/^[+-]?\d+$/.test(normalizeDigitsWs(t))) {
+        return "ERROR: argument --max-examples: invalid int value: " +
+          pyRepr(String(options.maxExamples)) + "\n";
+      }
+      maxExamples = Math.max(0, parseInt(normalizeDigitsWs(t), 10));
+    }
+    var auditor = auditShopify(
+      inputText === undefined || inputText === null ? "" : String(inputText),
+      { activeOnly: options.activeOnly, verbose: options.verbose });
+    var fileName = options.fileName || "input.csv";
+    var format = options.format || (options.json ? "json" : "text");
+    if (format === "json") return renderJson(fileName, auditor);
+    if (format === "csv") return renderCsv(auditor);
+    return renderText(fileName, auditor, maxExamples);
+  } catch (e) {
+    return "ERROR: " + e.message + "\n";
+  }
+};
+
+</script>
+<script>
+var SAMPLE = "Title,URL handle,Vendor,Type,Tags,Published on online store,Status,Option1 name,Option1 value,Option2 name,Option2 value,Option4 name,Option4 value,SKU,Barcode,Barcodes,Price,Variant Price,Compare-at price,Cost per item,Inventory quantity,Inventory policy,Requires shipping,Taxable,Weight,Weight unit,Product image URL,Image position,Image alt text,Variant image URL,SEO title,SEO description,Google Shopping / Google Product Category\n,Bad Handle,,,,maybe,live,Size,Red,,Large,Wrap,Gift,DUP-1,7.89123E+12,,$29.99,,abc,-5.00,12.00,sometimes,maybe,true,-1,kg,http://cdn.example.com/images/bad.jpg,first,,https://cdn.example.com/images/not-in-gallery.jpg,,,\nBad Widget,Bad Handle,Acme,Widgets,bad,,,Colour,red,,,,,DUP-1,4006381333932,,\"18,50\",,,,5,deny,true,true,0.5,kg,https://cdn.example.com/images/bad.jpg,1,Bad widget,https://cdn.example.com/images/bad.jpg,Bad Widget,A bad widget.,Hardware\n,Bad Handle,,,,,,,Red,,Large,,,BW-3,036000291452,,29.99,,24.99,35.00,3,deny,true,true,0.5,kg,,,,https://cdn.example.com/images/bad.jpg?v=2,,,\n,Bad Handle,,,,,,,,,,,,BW-4,,,29.99,,,,2,deny,true,true,0.5,kg,,,,,,,\n,Bad Handle,,,,,,,Default Title,,,,,BW-5,,,29.99,,,,1,deny,true,true,0.5,kg,,,,,,,\nZero Widget,ZERO-WIDGET,Acme,Widgets,zero,true,active,Title,Default Title,,,,,,,,0.00,,0.00,5.00,-3,continue,true,true,0,kg,,,,,Zero Widget xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx,Zero widget. yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy,\n\u201cFancy\u201d Lamp,fancy-lamp,Globex,Lamps,lamp,true,active,Colour,Gold,,,,,LAMP-1,5901234123457,,79.99,,,30.00,4,deny,true,true,1.2,kg,https://cdn.example.com/images/fancy-1.jpg,1,Fancy lamp,https://cdn.example.com/images/fancy-1.jpg,Fancy Lamp,A fancy lamp.,Home > Lighting\n,fancy-lamp,,,,,,,,,,,,,,,,,,,,,,,,,https://cdn.example.com/images/fancy-2.jpg,1,Fancy lamp other angle,,,,\nFancy Lamp Deluxe,fancy-lamp,OtherCo,,,,draft,,Silver,,,,,LAMP-2,5901234123457,,84.99,,,,2,deny,true,true,1.2,stone,,,,https://cdn.example.com/images/fancy-1.jpg,,,\nOld Gizmo,old-gizmo,Globex,Gizmos,old,false,archived,Title,Default Title,,,,,OLD-1,5901234123457,,4.99,,,,44,deny,true,false,,,https://cdn.example.com/images/old-gizmo.jpg,1,Old gizmo,https://cdn.example.com/images/old-gizmo.jpg,Old Gizmo,An old gizmo.,Hardware\nOrphan Row,,,,,,,,,,,,,ORPHAN-1,,,9.99,,,,,,,,,,,,,,,,\n";
+var inputEl = document.getElementById("input");
+var outEl = document.getElementById("out");
+var formatEl = document.getElementById("opt-format");
+var maxEl = document.getElementById("opt-max");
+var activeEl = document.getElementById("opt-active");
+var verboseEl = document.getElementById("opt-verbose");
+var currentFileName = "samples/sample.csv";
+var lastReport = "";
+document.getElementById("file").addEventListener("change", function (ev) {
+  var f = ev.target.files && ev.target.files[0];
+  if (!f) return;
+  currentFileName = f.name;
+  var reader = new FileReader();
+  reader.onload = function () { inputEl.value = String(reader.result || ""); };
+  reader.readAsText(f);
+});
+function runNow() {
+  var options = {
+    fileName: currentFileName,
+    format: formatEl.value,
+    maxExamples: maxEl.value,
+    activeOnly: activeEl.checked,
+    verbose: verboseEl.checked
+  };
+  try {
+    lastReport = window.runTool(inputEl.value, options);
+    outEl.textContent = lastReport;
+  } catch (e) {
+    lastReport = "ERROR: " + e.message + "\n";
+    outEl.textContent = lastReport;
+  }
+}
+function loadSample() {
+  inputEl.value = SAMPLE;
+  currentFileName = "samples/sample.csv";
+  formatEl.value = "text";
+  maxEl.value = "3";
+  activeEl.checked = false;
+  verboseEl.checked = false;
+}
+document.getElementById("sample").addEventListener("click", function () {
+  loadSample();
+  runNow();
+});
+document.getElementById("run").addEventListener("click", runNow);
+document.getElementById("download").addEventListener("click", function () {
+  var text = lastReport || outEl.textContent;
+  var blob = new Blob([text], { type: "text/plain" });
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement("a");
+  a.href = url;
+  a.download = formatEl.value === "json" ? "shopify-product-report.json" :
+    (formatEl.value === "csv" ? "shopify-product-report.csv" : "shopify-product-report.txt");
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+});
+loadSample();
+runNow();
+</script>
+</body>
+</html>
