@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 from collections import Counter
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -87,6 +87,27 @@ def codes(auditor):
 
 def severities(auditor, code):
     return [f.severity for f in auditor.findings if f.code == code]
+
+
+def read_records(path):
+    with Path(path).open(newline="", encoding="utf-8") as fh:
+        return list(csv.reader(fh))
+
+
+def finding_totals(auditor):
+    totals = Counter()
+    for finding in auditor.findings:
+        totals[(finding.severity, finding.code)] += finding.count
+    return totals
+
+
+def fixed_path_for(path):
+    # Outputs live in a temp file, never beside the samples,
+    # so running the tests leaves the checkout clean.
+    handle = tempfile.NamedTemporaryFile(
+        "w", suffix=".csv", delete=False)
+    handle.close()
+    return handle.name + ".fixed.csv"
 
 
 class SampleFilesTest(unittest.TestCase):
@@ -759,6 +780,172 @@ class SummaryAndCliTest(unittest.TestCase):
                          "thousands_comma")
         self.assertTrue(spd.gtin_check_digit_ok("4006381333931"))
         self.assertFalse(spd.gtin_check_digit_ok("4006381333932"))
+
+
+class FixModeTest(unittest.TestCase):
+    def test_fix_sample_csv_safe_corrections_and_reaudit(self):
+        sample = ROOT / "samples" / "sample.csv"
+        before_bytes = sample.read_bytes()
+        out = fixed_path_for(str(sample))
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            exit_code = spd.main([str(sample), "--fix", out])
+        # The report and exit code still describe the input.
+        self.assertEqual(exit_code, 1)
+        text = buffer.getvalue()
+        self.assertIn("Change log", text)
+        self.assertIn(
+            "Row 2, Inventory quantity: '12.00' -> '12'", text)
+        self.assertIn("Row 3, Price: '18,50' -> '18.50'", text)
+        self.assertIn("Row 2, Price: '$29.99' -> '29.99'", text)
+        self.assertEqual(sample.read_bytes(), before_bytes)
+
+        records = read_records(out)
+        header = records[0]
+        self.assertEqual(
+            records[1][header.index("Inventory quantity")], "12")
+        self.assertEqual(records[2][header.index("Price")], "18.50")
+        self.assertEqual(records[1][header.index("Price")], "29.99")
+        self.assertEqual(
+            records[1][header.index("URL handle")], "bad handle")
+        self.assertEqual(
+            records[6][header.index("URL handle")], "zero-widget")
+
+        before = spd.audit_file(sample)
+        after = spd.audit_file(out)
+        self.assertNotIn("invalid_price", codes(after))
+        self.assertNotIn("invalid_inventory_qty", codes(after))
+        # Fixing introduced no new findings.
+        before_totals = finding_totals(before)
+        for key, count in finding_totals(after).items():
+            self.assertLessEqual(count, before_totals.get(key, 0), key)
+        # Ambiguous problems are still reported, never guessed at.
+        for code in ("duplicate_sku",
+                     "scientific_notation_barcode_or_sku",
+                     "missing_title_first_row"):
+            self.assertIn(code, codes(after))
+
+    def test_fix_clean_csv_identical_with_empty_log(self):
+        sample = ROOT / "samples" / "clean.csv"
+        out = fixed_path_for(str(sample))
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            exit_code = spd.main([str(sample), "--fix", out])
+        self.assertEqual(exit_code, 0)
+        self.assertIn("Change log", buffer.getvalue())
+        self.assertIn("No changes.", buffer.getvalue())
+        self.assertEqual(Path(out).read_bytes(),
+                         sample.read_bytes())
+        self.assertEqual(read_records(out), read_records(sample))
+        after = spd.audit_file(out)
+        self.assertEqual(after.summary()["errors"], 0)
+        self.assertEqual(after.summary()["warnings"], 0)
+
+    def test_fix_json_includes_change_log(self):
+        sample = str(ROOT / "samples" / "sample.csv")
+        out = fixed_path_for(sample)
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            exit_code = spd.main([sample, "--json", "--fix", out])
+        self.assertEqual(exit_code, 1)
+        payload = json.loads(buffer.getvalue())
+        entries = payload["change_log"]
+        self.assertIn({"row": 2, "column": "Price",
+                       "before": "$29.99", "after": "29.99"}, entries)
+        self.assertIn({"row": 3, "column": "Price",
+                       "before": "18,50", "after": "18.50"}, entries)
+        self.assertIn({"row": 2, "column": "Inventory quantity",
+                       "before": "12.00", "after": "12"}, entries)
+        for entry in entries:
+            self.assertEqual(set(entry),
+                             {"row", "column", "before", "after"})
+        self.assertEqual(payload["fixed_file"], out)
+
+    def test_fix_trims_lowercases_and_repairs_price_fields(self):
+        path = write_csv([base_row(**{
+            "URL handle": " BLUE-WIDGET ", "SKU": " BW-S ",
+            "Price": "$18,50", "Compare-at price": "\u20ac30,00",
+            "Cost per item": "\u00a38,00",
+            "Inventory quantity": "40.00"})])
+        out = fixed_path_for(path)
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            exit_code = spd.main([path, "--fix", out])
+        self.assertEqual(exit_code, 1)
+        records = read_records(out)
+        header = records[0]
+
+        def cell(name):
+            return records[1][header.index(name)]
+
+        self.assertEqual(cell("URL handle"), "blue-widget")
+        self.assertEqual(cell("SKU"), "BW-S")
+        self.assertEqual(cell("Price"), "18.50")
+        self.assertEqual(cell("Compare-at price"), "30.00")
+        self.assertEqual(cell("Cost per item"), "8.00")
+        self.assertEqual(cell("Inventory quantity"), "40")
+        self.assertIn("Row 2, URL handle: ' BLUE-WIDGET ' -> "
+                      "'blue-widget'", buffer.getvalue())
+        after = spd.audit_file(out)
+        self.assertEqual(after.summary()["errors"], 0)
+        self.assertEqual(after.summary()["warnings"], 0)
+
+    def test_fix_leaves_ambiguous_values_untouched(self):
+        overrides = {
+            "Title": "", "Price": "1,098.90",
+            "SKU": "7.89123E+12", "Barcodes": "7.89123E+12",
+            "Compare-at price": "18,500", "Cost per item": "10.999",
+            "Inventory quantity": "12.5",
+        }
+        path = write_csv([base_row(**overrides)])
+        out = fixed_path_for(path)
+        changes = spd.write_fixed_copy(path, out)
+        self.assertEqual(changes, [])
+        records = read_records(out)
+        header = records[0]
+        for name, expected in overrides.items():
+            self.assertEqual(
+                records[1][header.index(name)], expected, name)
+        after = spd.audit_file(out)
+        self.assertIn("missing_title_first_row", codes(after))
+        self.assertIn("scientific_notation_barcode_or_sku",
+                      codes(after))
+        self.assertIn("invalid_price", codes(after))
+
+    def test_fix_refuses_to_overwrite_input(self):
+        sample = ROOT / "samples" / "clean.csv"
+        before_bytes = sample.read_bytes()
+        err = io.StringIO()
+        with redirect_stderr(err):
+            exit_code = spd.main([str(sample), "--fix", str(sample)])
+        self.assertEqual(exit_code, 2)
+        self.assertEqual(sample.read_bytes(), before_bytes)
+        out = fixed_path_for(str(sample))
+        Path(out).unlink(missing_ok=True)
+        with redirect_stderr(err):
+            exit_code = spd.main(
+                [str(sample), "--fix", out, "--out", out])
+        self.assertEqual(exit_code, 2)
+        self.assertFalse(Path(out).exists())
+
+    def test_fix_csv_format_logs_to_stderr(self):
+        path = write_csv([base_row(Price="$5")])
+        out = fixed_path_for(path)
+        stdout_buffer = io.StringIO()
+        stderr_buffer = io.StringIO()
+        with redirect_stdout(stdout_buffer), \
+                redirect_stderr(stderr_buffer):
+            exit_code = spd.main(
+                [path, "--format", "csv", "--fix", out])
+        self.assertEqual(exit_code, 1)
+        lines = stdout_buffer.getvalue().strip().splitlines()
+        self.assertEqual(lines[0],
+                         "severity,code,row,handle,count,message,hint")
+        self.assertIn("invalid_price", lines[1])
+        self.assertIn("Change log", stderr_buffer.getvalue())
+        self.assertIn("'$5' -> '5'", stderr_buffer.getvalue())
+        records = read_records(out)
+        self.assertEqual(records[1][records[0].index("Price")], "5")
 
 
 if __name__ == "__main__":

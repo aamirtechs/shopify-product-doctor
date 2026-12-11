@@ -60,6 +60,9 @@ python3 shopify_product_doctor.py products.csv --strict
 # Machine-readable findings for a fixing spreadsheet
 python3 shopify_product_doctor.py products.csv --format csv --out findings.csv
 python3 shopify_product_doctor.py products.csv --json
+
+# Write a corrected copy applying safe fixes only (original untouched)
+python3 shopify_product_doctor.py products.csv --fix products-fixed.csv
 ```
 
 | Flag | Default | Meaning |
@@ -74,11 +77,50 @@ python3 shopify_product_doctor.py products.csv --json
 | `--verbose` | off | Expand summarised warnings into per-row findings |
 | `--max-examples N` | `3` | Example handles per check code in text mode |
 | `--out FILE` | stdout | Write the report to a file |
+| `--fix OUT.csv` | off | Write a corrected copy with safe fixes only to `OUT.csv`; original file is never modified (see below) |
 
 Exit codes: 0 clean at the fail level, 1 findings
 at or above the fail level, 2 file or usage error
 (missing file, missing Title or handle column,
 unparseable CSV).
+
+## Safe fixes with `--fix`
+
+`--fix OUT.csv` writes a corrected copy of the
+input to `OUT.csv`, applying only fixes that
+cannot change meaning:
+
+* trim whitespace from handles and SKUs;
+* lowercase handles;
+* rewrite a whole-number decimal inventory
+  quantity such as `12.00` as `12` (fractional
+  quantities such as `12.5` are left alone);
+* rewrite a comma decimal price such as `18,50`
+  as `18.50` when the value is unambiguous (one
+  comma followed by one or two decimal digits,
+  with no dot or thousands separator); and
+* strip currency symbols (`$`, `€`, `£`, `¥`)
+  from prices (Price, Compare-at price and Cost
+  per item, including a value that also needs the
+  comma-decimal rewrite above).
+
+Every change is written to a change log (row,
+column, before, after): printed after the text
+report, included in JSON as `change_log` (with
+`fixed_file` naming the copy), and sent to stderr
+with `--format csv` so the CSV report stays
+parseable. All columns are preserved, including
+unknown and duplicate ones. Anything ambiguous —
+duplicate SKUs, scientific notation barcodes or
+SKUs, missing titles, thousands commas
+(`1,098.90`), fractional inventory, negative or
+non-numeric prices — is reported exactly as
+without `--fix` and never guessed at. The
+original file is never modified; `--fix` to the
+input path itself (or to the `--out` report path)
+is refused with exit code 2. The report and exit
+code still describe the input file, so re-audit
+the fixed copy to confirm the remaining findings.
 
 ## Input format
 
@@ -402,12 +444,16 @@ exit 0 by default, exit 1 with `--strict`) and
 python3 -m unittest discover -s tests
 ```
 
-75 tests cover every check plus boundary cases:
+82 tests cover every check plus boundary cases:
 250 and 251 tags, 2,048 and 2,049 variants
 (generated in the test), GTIN-8, 12, 13 and 14
 check digits, price and inventory parsing edges,
 legacy, current and mixed headers, BOM and smart
-quotes, and the CLI exit codes.
+quotes, the CLI exit codes, and `--fix` on both
+`samples/sample.csv` (12.00 to 12, 18,50 to
+18.50, no new findings on re-audit) and
+`samples/clean.csv` (identical copy, empty
+change log).
 
 ## License
 
