@@ -508,6 +508,139 @@ class PriceInventoryTest(unittest.TestCase):
         self.assertEqual(codes(auditor)["invalid_boolean"], 2)
 
 
+class LocationInventoryTest(unittest.TestCase):
+    LOC_HEADER = HEADER + ["Inventory quantity - Warehouse A",
+                           "Inventory quantity - Warehouse B"]
+
+    def test_location_columns_summing_to_total_pass_with_table(self):
+        row = base_row(**{"Inventory quantity": "40",
+                          "Inventory quantity - Warehouse A": "25",
+                          "Inventory quantity - Warehouse B": "15"})
+        second = variant_row(**{"Inventory quantity": "25",
+                                "Inventory quantity - Warehouse A": "10",
+                                "Inventory quantity - Warehouse B": "15"})
+        auditor = audit([row, second], header=self.LOC_HEADER)
+        self.assertEqual(auditor.summary()["errors"], 0)
+        self.assertNotIn("invalid_inventory_qty", codes(auditor))
+        self.assertNotIn("inventory_location_mismatch", codes(auditor))
+        self.assertNotIn("unknown_columns", codes(auditor))
+        self.assertEqual(
+            auditor.summary()["inventory_by_location"],
+            [{"location": "Warehouse A",
+              "column": "Inventory quantity - Warehouse A",
+              "total_units": 35},
+             {"location": "Warehouse B",
+              "column": "Inventory quantity - Warehouse B",
+              "total_units": 30}])
+        text = spd.render_text("x.csv", auditor)
+        self.assertIn("Location inventory", text)
+        self.assertTrue(any(line.startswith("Warehouse A")
+                            and line.rstrip().endswith("35")
+                            for line in text.splitlines()))
+        payload = json.loads(spd.render_json("x.csv", auditor))
+        self.assertEqual(
+            payload["summary"]["inventory_by_location"][0]
+            ["total_units"], 35)
+
+    def test_location_mismatch_warns_once_per_product_with_both_numbers(self):
+        row = base_row(**{"Inventory quantity": "40",
+                          "Inventory quantity - Warehouse A": "10",
+                          "Inventory quantity - Warehouse B": "10"})
+        second = variant_row(**{"Inventory quantity": "25",
+                                "Inventory quantity - Warehouse A": "5",
+                                "Inventory quantity - Warehouse B": "5"})
+        other = base_row(Title="Red Gadget",
+                         **{"URL handle": "red-gadget", "SKU": "RG-1",
+                            "Barcodes": "96385074",
+                            "Inventory quantity": "10",
+                            "Inventory quantity - Warehouse A": "3",
+                            "Inventory quantity - Warehouse B": "2",
+                            "Product image URL":
+                                "https://cdn.example.com/r.jpg",
+                            "Variant image URL":
+                                "https://cdn.example.com/r.jpg"})
+        auditor = audit([row, second, other], header=self.LOC_HEADER)
+        # Both blue-widget variants mismatch, but the product
+        # warns once; red-gadget warns once for itself.
+        self.assertEqual(
+            codes(auditor)["inventory_location_mismatch"], 2)
+        self.assertEqual(
+            severities(auditor, "inventory_location_mismatch"),
+            ["warning", "warning"])
+        blue = next(f for f in auditor.findings
+                    if f.code == "inventory_location_mismatch"
+                    and f.handle == "blue-widget")
+        self.assertIn("20", blue.message)
+        self.assertIn("40", blue.message)
+        self.assertIn("30", blue.message)
+        self.assertIn("65", blue.message)
+        red = next(f for f in auditor.findings
+                   if f.code == "inventory_location_mismatch"
+                   and f.handle == "red-gadget")
+        self.assertIn("5", red.message)
+        self.assertIn("10", red.message)
+
+    def test_decimal_location_quantity_errors_like_main_quantity(self):
+        row = base_row(**{"Inventory quantity": "40",
+                          "Inventory quantity - Warehouse A": "4.00",
+                          "Inventory quantity - Warehouse B": "36"})
+        auditor = audit([row], header=self.LOC_HEADER)
+        self.assertEqual(severities(auditor, "invalid_inventory_qty"),
+                         ["error"])
+        finding = next(f for f in auditor.findings
+                       if f.code == "invalid_inventory_qty")
+        self.assertIn("Warehouse A", finding.message)
+        self.assertIn("4.00", finding.message)
+        self.assertIn("4", finding.hint)
+        # The invalid row is not also summed for a mismatch.
+        self.assertNotIn("inventory_location_mismatch", codes(auditor))
+
+    def test_files_without_location_columns_unchanged(self):
+        auditor = audit([base_row()])
+        self.assertEqual(auditor.summary()["inventory_by_location"], [])
+        self.assertEqual(auditor.summary()["errors"], 0)
+        self.assertNotIn("inventory_location_mismatch", codes(auditor))
+        self.assertNotIn("Location inventory",
+                         spd.render_text("x.csv", auditor))
+        clean = spd.audit_file(ROOT / "samples" / "clean.csv")
+        self.assertEqual(clean.summary()["inventory_by_location"], [])
+        self.assertNotIn("Location inventory",
+                         spd.render_text("x.csv", clean))
+
+    def test_location_header_forms_and_legacy_columns(self):
+        forms = {
+            "Inventory quantity - Warehouse A": "Warehouse A",
+            "Variant Inventory Qty - Warehouse B": "Warehouse B",
+            "Inventory quantity (Warehouse A)": "Warehouse A",
+            "Inventory quantity: Warehouse A": "Warehouse A",
+            "Warehouse A - Inventory quantity": "Warehouse A",
+            "Inventory Available: Warehouse A": "Warehouse A",
+            "Warehouse A": "Warehouse A",
+            "Inventory quantity": None,
+            "Variant Inventory Qty": None,
+            "Inventory policy": None,
+            "Internal Notes": None,
+        }
+        for header, expected in forms.items():
+            self.assertEqual(spd.location_inventory_name(header),
+                             expected, header)
+        header = ["Title", "Handle", "Variant Inventory Qty",
+                  "Variant Inventory Qty - Warehouse A",
+                  "Variant Inventory Qty - Warehouse B"]
+        row = {"Title": "Lamp", "Handle": "lamp",
+               "Variant Inventory Qty": "12",
+               "Variant Inventory Qty - Warehouse A": "5",
+               "Variant Inventory Qty - Warehouse B": "7"}
+        auditor = audit([row], header=header)
+        self.assertEqual(auditor.summary()["header_generation"], "legacy")
+        self.assertNotIn("unknown_columns", codes(auditor))
+        self.assertNotIn("inventory_location_mismatch", codes(auditor))
+        self.assertEqual(
+            [e["location"] for e in
+             auditor.summary()["inventory_by_location"]],
+            ["Warehouse A", "Warehouse B"])
+
+
 class SkuBarcodeTest(unittest.TestCase):
     def test_duplicate_sku_across_and_within_products(self):
         auditor = audit([base_row(), variant_row(SKU="BW-S")])

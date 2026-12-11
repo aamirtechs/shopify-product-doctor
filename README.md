@@ -106,6 +106,7 @@ Current and legacy headers map to the same fields:
 | Price | Price | Variant Price |
 | Compare-at price | Compare-at price | Variant Compare At Price |
 | Inventory quantity | Inventory quantity | Variant Inventory Qty |
+| Inventory by location | `Inventory quantity - <Location>` | `Variant Inventory Qty - <Location>` |
 | Inventory policy | Inventory policy | Variant Inventory Policy |
 | Fulfillment service | Fulfillment service | Variant Fulfillment Service |
 | Requires shipping | Requires shipping | Variant Requires Shipping |
@@ -113,6 +114,35 @@ Current and legacy headers map to the same fields:
 | Weight | Weight (plus Weight unit) | Variant Grams |
 | Product image | Product image URL | Image Src |
 | Variant image | Variant image URL | Variant Image |
+
+Per-location inventory columns are recognised
+instead of being listed as unknown. The canonical
+forms are `Inventory quantity - <Location>` and
+legacy `Variant Inventory Qty - <Location>`; the
+separator can also be `:`, `/`, `@`, ` at ` or
+parentheses (`Inventory quantity (Warehouse A)`),
+the location can prefix the base (`Warehouse A -
+Inventory quantity`), Matrixify-style
+`Inventory Available: <Location>` and
+`Inventory On Hand: <Location>` headers work, and
+a bare location-style header (`Warehouse A`,
+`Location: Warehouse A`) is treated as a location
+quantity column. Each non-blank location value is
+validated as a whole number with the same rules as
+the total quantity (`invalid_inventory_qty`, so
+`4.00` errors and names the location). When a
+total quantity column is present and a variant row
+has a valid total and every location value present
+and valid, the location quantities are summed and
+compared with the total; a mismatch warns once per
+product as `inventory_location_mismatch` with both
+numbers (rows with a blank location or total, or
+an invalid quantity, are skipped for the sum
+check). The report gains a Location inventory
+table of per-location total units (and an
+`inventory_by_location` list of
+`{location, column, total_units}` in JSON); files
+without location columns are unchanged.
 
 If both a current and a legacy name for one field
 appear in one file, that is an error. Shopify
@@ -134,7 +164,7 @@ product, or fail the file.
 | `invalid_status` | Status outside active, draft, archived, or blank on the first row |
 | `invalid_price` | Price non-numeric, with a currency symbol, a thousands comma (1,098.90), a comma decimal (18,50) or negative |
 | `invalid_compare_at_price`, `invalid_cost` | Same price rules for compare-at price and cost per item |
-| `invalid_inventory_qty` | Inventory quantity not a whole number (12.00 is the classic formatted-column case) |
+| `invalid_inventory_qty` | Inventory quantity, or a per-location inventory quantity, not a whole number (12.00 is the classic formatted-column case) |
 | `invalid_inventory_policy` | Inventory policy outside deny, continue |
 | `duplicate_option_tuple` | Two variants under one handle with the same option values, compared case-insensitively after trimming |
 | `blank_option_value` | Blank Option1 value in a multi-variant product, or Default Title mixed with named options |
@@ -183,6 +213,7 @@ probably does not want it.
 | `too_many_tags` | More than 250 tags on one product |
 | `too_many_images` | More than 250 image rows for one handle |
 | `inventory_without_tracking_hint` | Inventory quantity set on an archived product |
+| `inventory_location_mismatch` | Per-location quantities on a variant do not sum to Inventory quantity (once per product, both numbers in the message) |
 | `requires_shipping_no_weight` | Requires shipping true with blank or zero weight |
 | `google_category_missing` | Google product category column present but blank on active products (summarised) |
 
@@ -200,7 +231,8 @@ The report also prints a header block (rows,
 products, variants, image rows, header generation,
 health score), status and published splits, price
 statistics (min, median, max, zero count),
-inventory totals, a vendor table and a type table
+inventory totals, a Location inventory table when
+per-location inventory columns are present, a vendor table and a type table
 (top 10 by products), a price summary by vendor, a
 coverage table (SKU, barcode, image, alt text,
 SEO title, vendor, tags as present percent),
@@ -370,7 +402,12 @@ exit 0 by default, exit 1 with `--strict`) and
   than two decimal places warn.
 * Negative inventory quantity is allowed (oversell
   history) and counted in the summary; only a
-  non-whole number such as 12.00 is an error.
+  non-whole number such as 12.00 is an error. The
+  same applies per location; a location mismatch
+  warns once per product (not per variant), and a
+  row with any blank or invalid quantity is skipped
+  for the sum check so one bad cell is not reported
+  twice.
 * Duplicate option tuples compare case-insensitively
   after trimming. Duplicate SKUs compare exactly
   after trimming, because SKUs are case-sensitive
@@ -402,11 +439,12 @@ exit 0 by default, exit 1 with `--strict`) and
 python3 -m unittest discover -s tests
 ```
 
-75 tests cover every check plus boundary cases:
+80 tests cover every check plus boundary cases:
 250 and 251 tags, 2,048 and 2,049 variants
 (generated in the test), GTIN-8, 12, 13 and 14
-check digits, price and inventory parsing edges,
-legacy, current and mixed headers, BOM and smart
+check digits, price and inventory parsing edges
+(including per-location quantities that sum,
+mismatch or carry a decimal), legacy, current and mixed headers, BOM and smart
 quotes, and the CLI exit codes.
 
 ## License
