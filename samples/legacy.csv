@@ -1,0 +1,3 @@
+Handle,Title,Body (HTML),Vendor,Type,Tags,Published,Status,Option1 name,Option1 value,Variant SKU,Variant Barcode,Variant Price,Variant Compare At Price,Variant Inventory Qty,Variant Inventory Policy,Variant Fulfillment Service,Variant Requires Shipping,Variant Taxable,Variant Grams,Image Src,Image Position,Image Alt Text,Variant Image
+legacy-lamp,Legacy Lamp,<p>A lamp.</p>,Acme,Lamps,"lamp, desk",true,active,Colour,Brass,LAMP-B,303030303036,39.99,49.99,15,deny,manual,true,true,900,https://cdn.example.com/images/legacy-lamp.jpg,1,Brass desk lamp,https://cdn.example.com/images/legacy-lamp.jpg
+legacy-lamp,,,,,,,,,Chrome,LAMP-C,4006381333931,39.99,,9,continue,manual,true,true,900,,,,https://cdn.example.com/images/legacy-lamp.jpg

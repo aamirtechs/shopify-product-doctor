@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shopify-product-doctor"
+version = "1.0.0"
+description = "Offline preflight auditor for a Shopify product CSV (current or legacy headers): blank first-row titles, invalid status, comma-decimal prices, decimal inventory, duplicate option tuples, duplicate SKUs, scientific notation barcodes, GTIN check digits, compare-at below price, zero price on active products, variant images missing from the gallery, and missing image, SEO, tag and vendor coverage"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+
+[project.scripts]
+shopify-product-doctor = "shopify_product_doctor:main_entry"
+
+[tool.setuptools]
+py-modules = ["shopify_product_doctor"]
