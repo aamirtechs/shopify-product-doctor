@@ -139,6 +139,22 @@ README and CHANGELOG:
 * Checks that need a missing optional column are
   skipped and noted once as info. Unknown columns
   are listed once as info, never an error.
+* --fix OUT writes a corrected copy applying only
+  fixes that cannot change meaning: trim whitespace
+  from handles and SKUs, lowercase handles, rewrite
+  a whole-number decimal inventory quantity such
+  as 12.00 as 12, rewrite an unambiguous comma
+  decimal price such as 18,50 as 18.50, and strip
+  currency symbols from prices. Every edit is
+  written to a change log (row, column, before,
+  after) printed after the text report and included
+  in JSON as change_log. Ambiguous problems
+  (duplicate SKUs, scientific notation, missing
+  titles, thousands commas, fractional inventory)
+  are reported as usual and never guessed at. The
+  original file is never modified; --fix to the
+  input path itself is refused. The report and
+  exit code still describe the input file.
 """
 
 import argparse
@@ -219,6 +235,7 @@ VARIANT_FIELDS = [
 ]
 
 SMART_QUOTES = "\u201c\u201d\u2018\u2019"
+CURRENCY_SYMBOLS = "$\u20ac\u00a3\u00a5"
 SCI_NOTATION = re.compile(r"^-?\d+(\.\d+)?[eE][+-]?\d+$")
 HANDLE_OK = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 HANDLE_CHARS = re.compile(r"^[A-Za-z0-9-]+$")
@@ -302,7 +319,7 @@ def classify_price(raw):
     text = raw.strip()
     if not text:
         return "blank", None
-    if any(sym in text for sym in "$\u20ac\u00a3\u00a5"):
+    if any(sym in text for sym in CURRENCY_SYMBOLS):
         return "currency_symbol", None
     if re.fullmatch(r"-?\d{1,3}(,\d{3})+(\.\d*)?", text):
         return "thousands_comma", None
@@ -328,6 +345,128 @@ PRICE_HINTS = {
     "negative": "Prices cannot be negative; check for a stray minus sign.",
     "non_numeric": "Write a plain number such as 29.99, with no symbols or text.",
 }
+
+
+PRICE_FIELDS = ("price", "compare_at", "cost")
+
+
+def _fix_price_value(raw):
+    """Strip currency symbols; rewrite an unambiguous
+    comma decimal (one comma, one or two decimal
+    digits, no dot) with a dot. Anything else,
+    including thousands commas, is left untouched."""
+    candidate = raw.strip()
+    changed = False
+    if any(sym in candidate for sym in CURRENCY_SYMBOLS):
+        for sym in CURRENCY_SYMBOLS:
+            candidate = candidate.replace(sym, "")
+        candidate = candidate.strip()
+        changed = True
+    if re.fullmatch(r"-?\d+,\d{1,2}", candidate):
+        candidate = candidate.replace(",", ".")
+        changed = True
+    return candidate if changed else raw
+
+
+def _fix_inventory_value(raw):
+    """Rewrite 12.00 as 12; fractional quantities stay."""
+    text = raw.strip()
+    if re.fullmatch(r"-?\d+\.0+", text):
+        return text.split(".", 1)[0]
+    return raw
+
+
+def fix_cell_value(field_name, raw):
+    """Apply the safe fix for one field, if any."""
+    if field_name == "handle":
+        return raw.strip().lower()
+    if field_name == "sku":
+        return raw.strip()
+    if field_name in PRICE_FIELDS:
+        return _fix_price_value(raw)
+    if field_name == "inventory_qty":
+        return _fix_inventory_value(raw)
+    return raw
+
+
+def write_fixed_copy(input_path, output_path):
+    """Write a corrected copy of input_path to output_path.
+
+    Returns the change log: a list of dicts with row
+    (header is row 1), column, before and after.
+    The input file is never modified; writing to
+    the input path itself raises UsageError. All
+    columns, including unknown and duplicate ones,
+    are preserved; only mapped fields listed in
+    fix_cell_value are changed.
+    """
+    if Path(input_path).resolve() == Path(output_path).resolve():
+        raise UsageError(
+            "--fix output must differ from the input file; "
+            "the original is never modified")
+    raw_bytes = Path(input_path).read_bytes()
+    bom = raw_bytes.startswith(b"\xef\xbb\xbf")
+    try:
+        text = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise UsageError("file is not valid UTF-8: %s" % exc)
+    try:
+        records = list(csv.reader(io.StringIO(text)))
+    except csv.Error as exc:
+        raise UsageError("could not parse CSV: %s" % exc)
+    if not records or not any(c.strip() for c in records[0]):
+        raise UsageError("file is empty or has no header row")
+    header = records[0]
+    column_fields = []
+    for name in header:
+        key = name.strip().lower()
+        column_fields.append(
+            HEADER_MAP[key][0] if key in HEADER_MAP else None)
+    changes = []
+    for offset, record in enumerate(records):
+        if offset == 0:
+            continue
+        row_no = offset + 1
+        for idx, cell in enumerate(record):
+            if idx >= len(column_fields):
+                break
+            field_name = column_fields[idx]
+            if field_name is None:
+                continue
+            fixed = fix_cell_value(field_name, cell)
+            if fixed != cell:
+                record[idx] = fixed
+                changes.append({
+                    "row": row_no,
+                    "column": header[idx].strip() or field_name,
+                    "before": cell,
+                    "after": fixed,
+                })
+    buffer = io.StringIO()
+    # Mirror the input line terminator so a clean
+    # file round-trips byte-identically.
+    lineterminator = "\r\n" if "\r\n" in text else "\n"
+    writer = csv.writer(buffer, lineterminator=lineterminator)
+    writer.writerows(records)
+    data = buffer.getvalue().encode("utf-8")
+    if bom:
+        data = b"\xef\xbb\xbf" + data
+    Path(output_path).write_bytes(data)
+    return changes
+
+
+def format_change_log(changes, fixed_path=None):
+    lines = []
+    if fixed_path is not None:
+        lines.append("Fixed copy: %s" % fixed_path)
+    lines.append("Change log")
+    if not changes:
+        lines.append("No changes.")
+    for change in changes or []:
+        lines.append("Row %d, %s: %r -> %r" % (
+            change["row"], change["column"],
+            change["before"], change["after"]))
+    return lines
 
 
 def parse_bool(raw):
@@ -1295,7 +1434,8 @@ def findings_by_code(findings):
                                  e["code"]))
 
 
-def render_text(path, auditor, max_examples=3):
+def render_text(path, auditor, max_examples=3, changes=None,
+                fixed_path=None):
     summary = auditor.summary()
     lines = []
     lines.append("shopify-product-doctor %s" % VERSION)
@@ -1399,10 +1539,13 @@ def render_text(path, auditor, max_examples=3):
         lines.append("[%s] %s (%s): %s Fix: %s"
                      % (finding.severity, finding.code, where,
                         finding.message, finding.hint))
+    if changes is not None:
+        lines.append("")
+        lines.extend(format_change_log(changes, fixed_path))
     return "\n".join(lines) + "\n"
 
 
-def render_json(path, auditor):
+def render_json(path, auditor, changes=None, fixed_path=None):
     summary = auditor.summary()
     payload = {
         "tool": "shopify-product-doctor",
@@ -1412,6 +1555,10 @@ def render_json(path, auditor):
         "findings_by_code": findings_by_code(auditor.findings),
         "findings": [f.as_dict() for f in auditor.findings],
     }
+    if changes is not None:
+        payload["change_log"] = changes
+        if fixed_path is not None:
+            payload["fixed_file"] = str(fixed_path)
     return json.dumps(payload, indent=2) + "\n"
 
 
@@ -1458,6 +1605,11 @@ def build_parser():
     parser.add_argument("--out", default=None,
                         help="write the report to this file instead "
                              "of stdout")
+    parser.add_argument("--fix", metavar="OUT.csv", default=None,
+                        help="write a corrected copy with safe fixes "
+                             "only to OUT.csv (original never "
+                             "modified); change log printed after "
+                             "the report and included in JSON")
     parser.add_argument("--version", action="version",
                         version="shopify-product-doctor %s" % VERSION)
     return parser
@@ -1475,19 +1627,38 @@ def main(argv=None):
     except (UsageError, OSError) as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 2
+    changes = None
+    if args.fix is not None:
+        if args.out and \
+                Path(args.out).resolve() == Path(args.fix).resolve():
+            print("error: --fix output and --out report must differ",
+                  file=sys.stderr)
+            return 2
+        try:
+            changes = write_fixed_copy(args.csv_file, args.fix)
+        except (UsageError, OSError) as exc:
+            print("error: %s" % exc, file=sys.stderr)
+            return 2
     fmt = "json" if args.json else args.format
     if fmt == "json":
-        report = render_json(args.csv_file, auditor)
+        report = render_json(args.csv_file, auditor, changes=changes,
+                             fixed_path=args.fix)
     elif fmt == "csv":
         report = render_csv(auditor)
     else:
         report = render_text(args.csv_file, auditor,
-                             max_examples=max(0, args.max_examples))
+                             max_examples=max(0, args.max_examples),
+                             changes=changes, fixed_path=args.fix)
     if args.out:
         Path(args.out).write_text(report, encoding="utf-8")
         print("Report written to %s" % args.out)
     else:
         sys.stdout.write(report)
+    if args.fix is not None and fmt == "csv":
+        # Keep stdout a parseable CSV report; the change log
+        # still follows the report, on stderr.
+        for line in format_change_log(changes, args.fix):
+            print(line, file=sys.stderr)
     summary = auditor.summary()
     if args.strict:
         fail_on = "warning"

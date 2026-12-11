@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+* `--fix OUT.csv`: writes a corrected copy of the
+  input applying only fixes that cannot change
+  meaning — trim whitespace from handles and
+  SKUs, lowercase handles, rewrite a whole-number
+  decimal inventory quantity such as 12.00 as 12,
+  rewrite an unambiguous comma decimal price
+  such as 18,50 as 18.50, and strip currency
+  symbols from prices (Price, Compare-at price
+  and Cost per item). Every change is written to
+  a change log (row, column, before, after)
+  printed after the text report and included in
+  JSON as `change_log`; with `--format csv` the
+  change log goes to stderr so the CSV stays
+  parseable. Ambiguous problems (duplicate SKUs,
+  scientific notation, missing titles, thousands
+  commas, fractional inventory) are reported as
+  before and never guessed at. The original file
+  is never modified; `--fix` to the input path
+  itself is refused with exit code 2. On
+  `samples/sample.csv`, 12.00 becomes 12 and
+  18,50 becomes 18.50 with no new findings on
+  re-audit; on `samples/clean.csv` the copy is
+  identical with an empty change log.
+
 ## 1.0.0 - 2026-12-11
 
 Initial release.
