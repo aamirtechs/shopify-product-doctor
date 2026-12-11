@@ -88,7 +88,17 @@ README and CHANGELOG:
 * Negative inventory quantity is allowed
   (oversell history) and counted in the summary;
   only a non-whole number such as 12.00 is an
-  error. Blank inventory passes.
+  error. Blank inventory passes. Per-location
+  quantity columns (for example Inventory
+  quantity - Warehouse A, or the legacy Variant
+  Inventory Qty - Warehouse A) are validated the
+  same way under invalid_inventory_qty, summed
+  against the total quantity per variant when
+  both are present and complete, and totalled in
+  a Location inventory table; a mismatch warns
+  once per product as
+  inventory_location_mismatch, because Shopify
+  accepts the file either way.
 * Handle checks: spaces or characters outside
   letters, numbers and dashes are errors; a
   handle that is only uppercase where it should
@@ -218,6 +228,62 @@ VARIANT_FIELDS = [
     "price", "compare_at", "cost", "inventory_qty", "variant_image",
 ]
 
+# Per-location quantity columns. Canonical forms are
+# "Inventory quantity - <Location>" (current) and
+# "Variant Inventory Qty - <Location>" (legacy); the
+# separator may also be ":", "/", "@", " at " or
+# parentheses, the location may prefix the base
+# ("<Location> - Inventory quantity"), Matrixify-style
+# "Inventory Available: <Location>" / "Inventory
+# On Hand: <Location>" bases are accepted, and a
+# bare location-style header ("Warehouse A",
+# "Location: Warehouse A") is treated as a location
+# quantity column. Exact total headers are not
+# location columns (see the HEADER_MAP guard below).
+_LOCATION_BASES = [
+    "variant inventory qty",
+    "inventory quantity",
+    "inventory available",
+    "inventory on hand",
+    "inventory qty",
+    "inventory",
+]
+_LOCATION_BASE_RE = "|".join(re.escape(b) for b in _LOCATION_BASES)
+_LOCATION_SUFFIX_RE = re.compile(
+    r"^(?:%s)\s*(?:[-:;/]\s*|\(\s*|@\s*|at\s+)"
+    r"(?P<location>.+?)\s*\)?$" % _LOCATION_BASE_RE,
+    re.IGNORECASE)
+_LOCATION_PREFIX_RE = re.compile(
+    r"^(?P<location>.+?)(?:\s*[-:;/]\s*|\s+)"
+    r"(?:%s)\s*$" % _LOCATION_BASE_RE,
+    re.IGNORECASE)
+_LOCATION_BARE_RE = re.compile(
+    r"^(?:location\s*[-:]\s*(?P<bare_label>.+)|"
+    r"(?:location|warehouse|store|depot|facility|shop|site)"
+    r"\s+\S.*)$",
+    re.IGNORECASE)
+
+
+def location_inventory_name(header):
+    """Location name if header is a per-location
+    inventory quantity column, else None."""
+    name = header.strip()
+    if not name or name.lower() in HEADER_MAP:
+        return None
+    match = _LOCATION_SUFFIX_RE.match(name)
+    if match:
+        location = match.group("location").strip()
+        return location or None
+    match = _LOCATION_PREFIX_RE.match(name)
+    if match:
+        location = match.group("location").strip()
+        return location or None
+    match = _LOCATION_BARE_RE.match(name)
+    if match:
+        location = (match.group("bare_label") or name).strip()
+        return location or None
+    return None
+
 SMART_QUOTES = "\u201c\u201d\u2018\u2019"
 SCI_NOTATION = re.compile(r"^-?\d+(\.\d+)?[eE][+-]?\d+$")
 HANDLE_OK = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -345,6 +411,7 @@ class Auditor:
         self.verbose = verbose
         self.findings = []
         self.columns = {}          # field -> original header text
+        self.location_columns = []  # per-location qty columns
         self.generations = set()
         self.unknown_columns = []
         self.alias_map_used = {}
@@ -410,6 +477,8 @@ class Auditor:
                 # duplicate itself is already an error.
                 if field_name not in field_by_index.values():
                     field_by_index[idx] = field_name
+        for loc in self.location_columns:
+            field_by_index[loc["index"]] = loc["field"]
         smart_in_header = any(any(q in c for q in SMART_QUOTES) for c in header)
         if smart_in_header:
             self.smart_quote_rows.append(1)
@@ -422,6 +491,8 @@ class Auditor:
                 row[field_name] = record[idx] if idx < len(record) else ""
             for field_name in FIELD_HEADERS:
                 row.setdefault(field_name, "")
+            for loc in self.location_columns:
+                row.setdefault(loc["field"], "")
             if any(any(q in c for q in SMART_QUOTES) for c in record):
                 self.smart_quote_rows.append(row_no)
             self.rows.append(row)
@@ -429,7 +500,7 @@ class Auditor:
 
     def _map_header(self, header):
         seen_fields = {}
-        for name in header:
+        for idx, name in enumerate(header):
             key = name.strip().lower()
             if not key:
                 continue
@@ -444,6 +515,20 @@ class Auditor:
                          "first three, or split the product.", row=1)
                 continue
             if key not in HEADER_MAP:
+                location = location_inventory_name(name.strip())
+                if location is not None:
+                    field_name = "inventory_location_%d" % len(
+                        self.location_columns)
+                    self.location_columns.append({
+                        "field": field_name, "location": location,
+                        "column": name.strip(), "index": idx})
+                    self.alias_map_used[name.strip()] = field_name
+                    lowered = name.strip().lower()
+                    if "variant inventory qty" in lowered:
+                        self.generations.add("legacy")
+                    elif "inventory quantity" in lowered:
+                        self.generations.add("current")
+                    continue
                 self.unknown_columns.append(name.strip())
                 continue
             field_name, generation = HEADER_MAP[key]
@@ -489,7 +574,9 @@ class Auditor:
                            "image_rows": []}
                 self.products[handle] = product
             is_first = not product["rows"]
-            has_variant_fields = any(row[f].strip() for f in VARIANT_FIELDS)
+            has_variant_fields = any(row[f].strip() for f in VARIANT_FIELDS) \
+                or any(row[loc["field"]].strip()
+                       for loc in self.location_columns)
             has_image = bool(row["image_url"].strip())
             row["_is_variant"] = has_variant_fields or is_first
             product["rows"].append(row)
@@ -635,6 +722,7 @@ class Auditor:
                      row=first["_row"], handle=handle)
         for row in variants:
             self._check_variant(product, row)
+        self._check_location_mismatch(product)
         self._check_images(product)
 
         # Tags.
@@ -818,6 +906,26 @@ class Auditor:
                              "number." % raw,
                              "Write a whole number such as 12.",
                              row=row_no, handle=handle)
+        for loc in self.location_columns:
+            raw = row[loc["field"]].strip()
+            if not raw or re.fullmatch(r"-?\d+", raw):
+                continue
+            if re.fullmatch(r"-?\d+\.0+", raw):
+                self.add("error", "invalid_inventory_qty",
+                         "Inventory quantity for location %r is %r, "
+                         "not a whole number; a formatted spreadsheet "
+                         "column is the usual cause."
+                         % (loc["location"], raw),
+                         "Write %s with no decimal places."
+                         % raw.split(".")[0],
+                         row=row_no, handle=handle)
+            else:
+                self.add("error", "invalid_inventory_qty",
+                         "Inventory quantity for location %r is %r, "
+                         "not a whole number."
+                         % (loc["location"], raw),
+                         "Write a whole number such as 12.",
+                         row=row_no, handle=handle)
         if "inventory_policy" in self.columns:
             policy = row["inventory_policy"].strip().lower()
             if policy and policy not in ("deny", "continue"):
@@ -920,6 +1028,56 @@ class Auditor:
                                  "Check for a dropped leading zero "
                                  "or a truncated paste.",
                                  row=row_no, handle=handle)
+
+    def _check_location_mismatch(self, product):
+        # Once per product: only rows with a valid
+        # total and every location quantity present
+        # are comparable; blank or invalid cells are
+        # already covered by the quantity checks.
+        if not self.location_columns or \
+                "inventory_qty" not in self.columns:
+            return
+        handle = product["handle"]
+        mismatches = []
+        comparable = 0
+        location_total = 0
+        quantity_total = 0
+        for row in product["variants"]:
+            total_raw = row["inventory_qty"].strip()
+            if not re.fullmatch(r"-?\d+", total_raw or ""):
+                continue
+            loc_raws = [row[loc["field"]].strip()
+                        for loc in self.location_columns]
+            if any(not re.fullmatch(r"-?\d+", raw or "")
+                   for raw in loc_raws):
+                continue
+            comparable += 1
+            loc_sum = sum(int(raw) for raw in loc_raws)
+            total = int(total_raw)
+            location_total += loc_sum
+            quantity_total += total
+            if loc_sum != total:
+                mismatches.append((row["_row"], loc_sum, total))
+        if not mismatches:
+            return
+        first_row, first_sum, first_total = mismatches[0]
+        message = ("Location quantities for %r sum to %d, but "
+                   "Inventory quantity is %d (row %d); Shopify "
+                   "accepts the file, so stock will land in "
+                   "the wrong location."
+                   % (handle, first_sum, first_total, first_row))
+        if comparable > 1 and \
+                (location_total, quantity_total) != \
+                (first_sum, first_total) and \
+                location_total != quantity_total:
+            message += (" Product totals across comparable "
+                        "variants: locations sum to %d, "
+                        "Inventory quantity is %d."
+                        % (location_total, quantity_total))
+        self.add("warning", "inventory_location_mismatch", message,
+                 "Make the per-location quantities add up to "
+                 "Inventory quantity, or correct the total.",
+                 row=first_row, handle=handle)
 
     def _check_images(self, product):
         handle = product["handle"]
@@ -1199,8 +1357,26 @@ class Auditor:
                 "out_of_stock_variants": out_of_stock,
                 "negative_inventory_variants": negative_inventory,
             },
+            "inventory_by_location": self._location_inventory_table(),
             "coverage": self._coverage(variants, image_rows),
         }
+
+    def _location_inventory_table(self):
+        if not self.location_columns:
+            return []
+        totals = OrderedDict()
+        for loc in self.location_columns:
+            totals.setdefault(loc["location"], {
+                "location": loc["location"],
+                "column": loc["column"],
+                "total_units": 0})
+        for product in self.products.values():
+            for row in product["variants"]:
+                for loc in self.location_columns:
+                    raw = row[loc["field"]].strip()
+                    if re.fullmatch(r"-?\d+", raw or ""):
+                        totals[loc["location"]]["total_units"] += int(raw)
+        return list(totals.values())
 
     def _group_table(self, field_name):
         groups = {}
@@ -1328,8 +1504,15 @@ def render_text(path, auditor, max_examples=3):
     inv = summary["inventory"]
     lines.append("Inventory: %d total units, %d out of stock, "
                  "%d negative" % (inv["total_units"],
-                                   inv["out_of_stock_variants"],
-                                   inv["negative_inventory_variants"]))
+                                    inv["out_of_stock_variants"],
+                                    inv["negative_inventory_variants"]))
+    if summary["inventory_by_location"]:
+        lines.append("")
+        lines.append("Location inventory")
+        lines.append("%-28s %9s" % ("Location", "Units"))
+        for entry in summary["inventory_by_location"]:
+            lines.append("%-28s %9d" % (entry["location"][:28],
+                                        entry["total_units"]))
     lines.append("")
     lines.append("Vendor table (top 10)")
     lines.append("%-28s %9s %9s" % ("Vendor", "Products", "Variants"))

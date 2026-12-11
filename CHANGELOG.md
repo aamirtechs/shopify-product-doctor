@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+* Per-location inventory columns (for example
+  `Inventory quantity - Warehouse A`, or the legacy
+  `Variant Inventory Qty - Warehouse A`) are now
+  recognised instead of listed as unknown. Each
+  location quantity is validated as a whole number
+  under `invalid_inventory_qty`; when a total
+  quantity column is present and a variant row is
+  complete, a sum mismatch warns once per product
+  as `inventory_location_mismatch` with both
+  numbers, and a Location inventory totals table
+  (`inventory_by_location` in JSON) joins the
+  report. Files without location columns are
+  unchanged.
+
 ## 1.0.0 - 2026-12-11
 
 Initial release.
