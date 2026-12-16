@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+* Recognise Matrixify product exports and warn on DELETE and REPLACE rows.
+
 ## 1.0.0 - 2026-12-11
 
 Initial release.
