@@ -114,13 +114,30 @@ Current and legacy headers map to the same fields:
 | Product image | Product image URL | Image Src |
 | Variant image | Variant image URL | Variant Image |
 
+A `Command` column identifies a Matrixify (Excelify)
+export, even without `ID`. See `samples/matrixify.csv`.
+
+| Field | Matrixify header |
+| --- | --- |
+| Product ID | ID |
+| Import command | Command |
+| Handle | Handle |
+| Title | Title |
+| SKU | Variant SKU |
+| Price | Variant Price |
+| Product image | Image Src |
+
+Each `DELETE` or `REPLACE` row triggers a
+`matrixify_destructive_command` warning with the
+row number and handle. The audit never executes commands.
+
 If both a current and a legacy name for one field
 appear in one file, that is an error. Shopify
 fails the whole import when Barcode and Barcodes
 appear together (`both_barcode_columns`); the rule
 is generalised to every field
 (`duplicate_field_columns`). The report states the
-header generation detected (current, legacy or
+header generation detected (current, legacy, matrixify or
 mixed) and, in JSON, the alias map used.
 
 ## What it checks

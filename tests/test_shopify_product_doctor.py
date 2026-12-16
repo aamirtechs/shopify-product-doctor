@@ -89,6 +89,31 @@ def severities(auditor, code):
     return [f.severity for f in auditor.findings if f.code == code]
 
 
+class MatrixifyTest(unittest.TestCase):
+    def test_export(self):
+        auditor = spd.audit_file(ROOT / "samples" / "matrixify.csv")
+        self.assertEqual(auditor.summary()["header_generation"], "matrixify")
+        self.assertFalse(auditor.unknown_columns)
+        self.assertEqual(auditor.rows[0]["sku"], "BM")
+        self.assertEqual(auditor.rows[0]["price"], "12.50")
+        warnings = [f for f in auditor.findings
+                    if f.code == "matrixify_destructive_command"]
+        self.assertEqual([(f.severity, f.row, f.handle) for f in warnings],
+                         [("warning", 3, "red-mug"), ("warning", 4, "green-mug")])
+
+    def test_command_without_id(self):
+        auditor = audit([{"Handle": "mug", "Title": "Mug", "Command": " delete "}],
+                        ["Handle", "Title", "Command"])
+        self.assertEqual(auditor.summary()["header_generation"], "matrixify")
+        self.assertEqual(codes(auditor)["matrixify_destructive_command"], 1)
+
+    def test_id_alone_does_not_override_legacy(self):
+        auditor = audit([{"Handle": "mug", "Title": "Mug", "ID": "1"}],
+                        ["Handle", "Title", "ID"])
+        self.assertEqual(auditor.summary()["header_generation"], "legacy")
+        self.assertEqual(auditor.unknown_columns, ["ID"])
+
+
 class SampleFilesTest(unittest.TestCase):
     def test_clean_sample_scores_100(self):
         auditor = spd.audit_file(ROOT / "samples" / "clean.csv")

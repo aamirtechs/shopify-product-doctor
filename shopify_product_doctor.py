@@ -158,6 +158,8 @@ VERSION = "1.0.0"
 # Canonical field -> (current header, [legacy aliases]).
 # The first name is the current generation header.
 FIELD_HEADERS = OrderedDict([
+    ("command", ("Command", [])),
+    ("product_id", ("ID", [])),
     ("title", ("Title", [])),
     ("handle", ("URL handle", ["Handle"])),
     ("description", ("Description", ["Body (HTML)"])),
@@ -404,7 +406,7 @@ class Auditor:
         field_by_index = {}
         for idx, name in enumerate(header):
             key = name.strip().lower()
-            if key in HEADER_MAP:
+            if key in HEADER_MAP and name.strip() in self.alias_map_used:
                 field_name = HEADER_MAP[key][0]
                 # First column for a field wins; the
                 # duplicate itself is already an error.
@@ -428,6 +430,9 @@ class Auditor:
         self._group_products()
 
     def _map_header(self, header):
+        # Command distinguishes Matrixify from legacy exports.
+        # ID alone is common in unrelated CSV formats.
+        matrixify = any(name.strip().lower() == "command" for name in header)
         seen_fields = {}
         for name in header:
             key = name.strip().lower()
@@ -443,11 +448,13 @@ class Auditor:
                          "Merge the extra option into one of the "
                          "first three, or split the product.", row=1)
                 continue
-            if key not in HEADER_MAP:
+            if key not in HEADER_MAP or (key == "id" and not matrixify):
                 self.unknown_columns.append(name.strip())
                 continue
             field_name, generation = HEADER_MAP[key]
-            if generation != "shared":
+            if matrixify:
+                self.generations.add("matrixify")
+            elif generation != "shared":
                 self.generations.add(generation)
             if field_name in seen_fields:
                 first = seen_fields[field_name]
@@ -476,6 +483,13 @@ class Auditor:
         for row in self.rows:
             handle = row["handle"].strip()
             row["_handle"] = handle
+            command = row["command"].strip().upper()
+            if command in ("DELETE", "REPLACE"):
+                self.add("warning", "matrixify_destructive_command",
+                         "Matrixify %s for handle %r can remove existing data."
+                         % (command, handle),
+                         "Confirm the command before importing.",
+                         row=row["_row"], handle=handle)
             if not handle:
                 self.add("error", "missing_handle",
                          "Row has no handle, so Shopify cannot "
@@ -1431,7 +1445,7 @@ def build_parser():
     parser = argparse.ArgumentParser(
         prog="shopify-product-doctor",
         description="Offline preflight auditor for a Shopify "
-                    "product CSV (current or legacy headers).")
+                    "product CSV (current, legacy or Matrixify headers).")
     parser.add_argument("csv_file", help="Shopify product CSV path")
     parser.add_argument("--format", choices=("text", "json", "csv"),
                         default="text", help="output format (default text)")

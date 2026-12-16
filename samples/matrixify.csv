@@ -1,0 +1,4 @@
+ID,Handle,Title,Command,Variant SKU,Variant Price,Image Src
+101,blue-mug,Blue Mug,UPDATE,BM,12.50,https://example.com/blue.jpg
+102,red-mug,Red Mug,DELETE,RM,13.00,
+103,green-mug,Green Mug,REPLACE,GM,11.00,
