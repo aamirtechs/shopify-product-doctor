@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 from collections import Counter
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -677,6 +677,85 @@ class ImageChecksTest(unittest.TestCase):
         auditor = audit(rows)
         self.assertEqual(auditor.summary()["image_rows"], 251)
         self.assertIn("too_many_images", codes(auditor))
+
+
+class ProductDiffTest(unittest.TestCase):
+    def run_cli(self, *args):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            code = spd.main(list(args))
+        return code, output.getvalue()
+
+    def test_clean_export_against_itself(self):
+        path = str(ROOT / "samples" / "clean.csv")
+        code, report = self.run_cli(path, "--diff", path, "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(report)["diff"],
+                         {"added": [], "removed": [], "changed": {}})
+
+    def test_added_removed_and_one_price_change(self):
+        old = write_csv([base_row(**{"URL handle": "retired"}), base_row()])
+        current = write_csv([base_row(Price="20.00"),
+                             base_row(**{"URL handle": "new"})])
+        _, report = self.run_cli(current, "--diff", old, "--format", "json")
+        self.assertEqual(json.loads(report)["diff"], {
+            "added": ["new"], "removed": ["retired"],
+            "changed": {"blue-widget": {
+                "price_range": {"old": ["19.99", "19.99"],
+                                "new": ["20.00", "20.00"]}}},
+        })
+        _, text = self.run_cli(current, "--diff", old)
+        self.assertIn("Product changes (old -> current)", text)
+        self.assertIn("Added: new\nRemoved: retired\nChanged: 1", text)
+        self.assertIn('blue-widget price_range: ["19.99", "19.99"] -> '
+                      '["20.00", "20.00"]', text)
+
+    def test_aggregate_variants_but_not_image_rows(self):
+        old = audit([base_row(), {"URL handle": "blue-widget",
+                                  "Product image URL": IMG}])
+        current = audit([base_row(Title="Widget", Status="draft"),
+                         variant_row(**{"Inventory quantity": "-3"})])
+        self.assertEqual(spd.diff_products(old, current)["changed"], {
+            "blue-widget": {
+                "title": {"old": "Blue Widget", "new": "Widget"},
+                "status": {"old": "active", "new": "draft"},
+                "variant_count": {"old": 1, "new": 2},
+                "price_range": {"old": ["19.99", "19.99"],
+                                "new": ["19.99", "21.99"]},
+                "inventory_total": {"old": 40, "new": 37},
+            },
+        })
+
+    def test_legacy_columns_and_numeric_price_equality(self):
+        legacy = {"Title": "Blue Widget", "Handle": "blue-widget",
+                  "Status": "ACTIVE", "Variant Price": "20",
+                  "Variant Inventory Qty": "40"}
+        old = audit([legacy], header=list(legacy))
+        current = audit([base_row(Price="20.00")])
+        self.assertEqual(spd.diff_products(old, current)["changed"], {})
+
+    def test_only_current_findings_affect_the_gate(self):
+        clean = write_csv([base_row()])
+        dirty = write_csv([base_row(Price="$5")])
+        for current, old, expected in [(clean, dirty, 0), (dirty, clean, 1)]:
+            args = (current, "--strict", "--json")
+            code, plain = self.run_cli(*args)
+            self.assertEqual(code, expected)
+            self.assertNotIn("diff", json.loads(plain))
+            code, compared = self.run_cli(*args, "--diff", old)
+            self.assertEqual(code, expected)
+            payload = json.loads(compared)
+            self.assertIn("blue-widget", payload.pop("diff")["changed"])
+            self.assertEqual(payload, json.loads(plain))
+
+    def test_baseline_file_errors_name_the_input(self):
+        current = write_csv([base_row()])
+        for old in [current + ".missing", write_csv([], header=["Title"])]:
+            errors = io.StringIO()
+            with redirect_stderr(errors):
+                code, report = self.run_cli(current, "--diff", old)
+            self.assertEqual((code, report), (2, ""))
+            self.assertIn("--diff " + old, errors.getvalue())
 
 
 class SummaryAndCliTest(unittest.TestCase):

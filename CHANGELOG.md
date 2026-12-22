@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+* Add `--diff OLD.csv` to compare two exports by handle.
+  Text and JSON reports show additions, removals and
+  changes to title, status, variant count, price range
+  and inventory total. Only the current file contributes
+  findings and determines the audit exit code.
+
 ## 1.0.0 - 2026-12-11
 
 Initial release.

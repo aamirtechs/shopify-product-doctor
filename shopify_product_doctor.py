@@ -1274,6 +1274,51 @@ def audit_file(path, active_only=False, verbose=False):
     return auditor
 
 
+def _product_snapshot(auditor, handle):
+    product = auditor.products[handle]
+    prices = []
+    inventory = 0
+    for row in product["variants"]:
+        kind, price = classify_price(row["price"])
+        if kind in ("ok", "too_many_decimals"):
+            prices.append(price)
+        qty = row["inventory_qty"].strip()
+        if re.fullmatch(r"-?\d+", qty):
+            inventory += int(qty)
+    return {
+        "title": auditor.first(product)["title"].strip(),
+        "status": auditor.status_of(product),
+        "variant_count": len(product["variants"]),
+        "price_range": (min(prices), max(prices)) if prices else None,
+        "inventory_total": inventory,
+    }
+
+
+def diff_products(old, current):
+    """Compare by handle, independently of row order or findings."""
+    before, after = old.products.keys(), current.products.keys()
+    changed = {}
+    for handle in sorted(before & after):
+        previous = _product_snapshot(old, handle)
+        latest = _product_snapshot(current, handle)
+        fields = {}
+        for field, old_value in previous.items():
+            new_value = latest[field]
+            if old_value == new_value:
+                continue
+            # Compare as Decimals (10 == 10.00), then format for JSON.
+            if field == "price_range":
+                if old_value is not None:
+                    old_value = list(map(str, old_value))
+                if new_value is not None:
+                    new_value = list(map(str, new_value))
+            fields[field] = {"old": old_value, "new": new_value}
+        if fields:
+            changed[handle] = fields
+    return {"added": sorted(after - before), "removed": sorted(before - after),
+            "changed": changed}
+
+
 # -------------------------------------------------------------- reporting
 def findings_by_code(findings):
     grouped = {}
@@ -1295,7 +1340,7 @@ def findings_by_code(findings):
                                  e["code"]))
 
 
-def render_text(path, auditor, max_examples=3):
+def render_text(path, auditor, max_examples=3, diff=None):
     summary = auditor.summary()
     lines = []
     lines.append("shopify-product-doctor %s" % VERSION)
@@ -1399,10 +1444,21 @@ def render_text(path, auditor, max_examples=3):
         lines.append("[%s] %s (%s): %s Fix: %s"
                      % (finding.severity, finding.code, where,
                         finding.message, finding.hint))
+    if diff is not None:
+        lines.extend(["", "Product changes (old -> current)",
+                      "Added: " + (", ".join(diff["added"]) or "none"),
+                      "Removed: " + (", ".join(diff["removed"]) or "none"),
+                      "Changed: %d" % len(diff["changed"])])
+        for handle, fields in diff["changed"].items():
+            for name, change in fields.items():
+                lines.append("  %s %s: %s -> %s"
+                             % (handle, name,
+                                json.dumps(change["old"], ensure_ascii=False),
+                                json.dumps(change["new"], ensure_ascii=False)))
     return "\n".join(lines) + "\n"
 
 
-def render_json(path, auditor):
+def render_json(path, auditor, diff=None):
     summary = auditor.summary()
     payload = {
         "tool": "shopify-product-doctor",
@@ -1412,6 +1468,8 @@ def render_json(path, auditor):
         "findings_by_code": findings_by_code(auditor.findings),
         "findings": [f.as_dict() for f in auditor.findings],
     }
+    if diff is not None:
+        payload["diff"] = diff
     return json.dumps(payload, indent=2) + "\n"
 
 
@@ -1437,6 +1495,9 @@ def build_parser():
                         default="text", help="output format (default text)")
     parser.add_argument("--json", action="store_true",
                         help="shortcut for --format json")
+    parser.add_argument("--diff", metavar="OLD.csv",
+                        help="compare products with an earlier export "
+                             "in text and JSON reports")
     parser.add_argument("--check", action="store_true",
                         help="CI gate: exit 1 when any error is found")
     parser.add_argument("--strict", action="store_true",
@@ -1475,14 +1536,23 @@ def main(argv=None):
     except (UsageError, OSError) as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 2
+    diff = None
+    if args.diff is not None:
+        old = Auditor()
+        try:
+            old.load(args.diff)
+        except (UsageError, OSError) as exc:
+            print("error: --diff %s: %s" % (args.diff, exc), file=sys.stderr)
+            return 2
+        diff = diff_products(old, auditor)
     fmt = "json" if args.json else args.format
     if fmt == "json":
-        report = render_json(args.csv_file, auditor)
+        report = render_json(args.csv_file, auditor, diff=diff)
     elif fmt == "csv":
         report = render_csv(auditor)
     else:
         report = render_text(args.csv_file, auditor,
-                             max_examples=max(0, args.max_examples))
+                             max_examples=max(0, args.max_examples), diff=diff)
     if args.out:
         Path(args.out).write_text(report, encoding="utf-8")
         print("Report written to %s" % args.out)
