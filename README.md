@@ -60,6 +60,9 @@ python3 shopify_product_doctor.py products.csv --strict
 # Machine-readable findings for a fixing spreadsheet
 python3 shopify_product_doctor.py products.csv --format csv --out findings.csv
 python3 shopify_product_doctor.py products.csv --json
+
+# What changed since last week's export?
+python3 shopify_product_doctor.py products.csv --diff last-week.csv
 ```
 
 | Flag | Default | Meaning |
@@ -67,6 +70,7 @@ python3 shopify_product_doctor.py products.csv --json
 | `csv_file` | required | Shopify product CSV path |
 | `--format text\|json\|csv` | `text` | Report format; csv is one finding per row |
 | `--json` | off | Shortcut for `--format json` |
+| `--diff OLD.csv` | off | Compare products with an earlier export in text or JSON |
 | `--check` | off | CI gate: exit 1 when any error is found |
 | `--strict` | off | Exit 1 on warnings as well as errors |
 | `--fail-on error\|warning\|never` | `error` | Fail level; `--strict` and `--check` override it |
@@ -79,6 +83,35 @@ Exit codes: 0 clean at the fail level, 1 findings
 at or above the fail level, 2 file or usage error
 (missing file, missing Title or handle column,
 unparseable CSV).
+
+### Comparing exports
+
+The positional file is the current export. `--diff OLD.csv`
+matches products by handle, so moving a product to another
+row doesn't count as a change. A renamed handle counts as
+one removal and one addition.
+
+The text report adds a **Product changes** section. With
+`--json`, the extra `diff` object lists `added` and `removed`
+handles and maps each `changed` handle to its changed fields:
+
+```json
+{
+  "added": ["lamp"],
+  "removed": ["chair"],
+  "changed": {"desk": {"inventory_total": {"old": 4, "new": 7}}}
+}
+```
+
+The comparison uses the first row's title and status,
+variant count, minimum and maximum valid prices (decimal
+strings, or `null` if none), and the sum of whole-number
+inventory quantities. Image-only rows aren't variants.
+Prices such as `10` and `10.00` compare equal.
+
+Only the current export determines findings and the exit
+gate. The CSV report remains findings-only. An unreadable
+or unparseable comparison file is a file error (exit 2).
 
 ## Input format
 
@@ -402,12 +435,12 @@ exit 0 by default, exit 1 with `--strict`) and
 python3 -m unittest discover -s tests
 ```
 
-75 tests cover every check plus boundary cases:
+The tests cover every check plus boundary cases:
 250 and 251 tags, 2,048 and 2,049 variants
 (generated in the test), GTIN-8, 12, 13 and 14
 check digits, price and inventory parsing edges,
 legacy, current and mixed headers, BOM and smart
-quotes, and the CLI exit codes.
+quotes, product comparisons and the CLI exit codes.
 
 ## License
 
